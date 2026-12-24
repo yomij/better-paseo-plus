@@ -276,8 +276,7 @@ test("启动失败提示重试，不重复启动；与桌面版并发时重新�
   assert.equal(await resolveEndpoint("list", true, racing), running.ownerEndpoint);
 });
 
-test("后台通知事件格式化：仅保留可通知的完成/审批/报错，过滤非法 ID 并去重", () => {
-  assert.equal(formatAttentionEvent({ agentId: "a1", reason: "finished", shouldNotify: false }), null);
+test("后台通知事件格式化：覆盖桌面关闭时 shouldNotify=false 场景，过滤非法 ID 与通用英文副标题并去重", () => {
   assert.equal(formatAttentionEvent({ agentId: "a1", reason: "unknown", shouldNotify: true }), null);
   assert.equal(formatAttentionEvent({ agentId: "../bad", reason: "permission", shouldNotify: true }), null);
 
@@ -285,9 +284,9 @@ test("后台通知事件格式化：仅保留可通知的完成/审批/报错，
     agentId: "agent_1",
     reason: "permission",
     timestamp: "2026-12-24T11:30:00Z",
-    shouldNotify: true,
+    shouldNotify: false,
     notification: {
-      title: "快捷打开对话框",
+      title: "Permission required",
       body: "需要允许运行 shell 命令",
       data: { serverId: "srv_abc123", agentId: "agent_1", reason: "permission" },
     },
@@ -298,12 +297,12 @@ test("后台通知事件格式化：仅保留可通知的完成/审批/报错，
     agentId: "agent_1",
     serverId: "srv_abc123",
     title: "Paseo 需要审批权限",
-    subtitle: "快捷打开对话框",
+    subtitle: "",
     body: "需要允许运行 shell 命令",
     timestamp: "2026-12-24T11:30:00Z",
   });
 
-  const fallback = formatAttentionEvent({ agentId: "agent_2", reason: "finished", shouldNotify: true }, "srv_local");
+  const fallback = formatAttentionEvent({ agentId: "agent_2", reason: "finished", shouldNotify: false }, "srv_local");
   assert.equal(fallback.title, "Paseo 任务已完成");
   assert.equal(fallback.serverId, "srv_local");
   assert.match(fallback.body, /打开 Paseo/);
@@ -314,7 +313,7 @@ test("后台通知事件格式化：仅保留可通知的完成/审批/报错，
   assert.equal(accept(fallback), true);
 });
 
-test("后台监听订阅 agent_attention_required 并在断连/中止时干净释放", async () => {
+test("后台监听订阅 agent_attention_required（不干扰前台通知规划）并在断连/中止时干净释放", async () => {
   const emitted = [];
   let attentionHandler;
   let statusHandler;
@@ -337,7 +336,7 @@ test("后台监听订阅 agent_attention_required 并在断连/中止时干净�
       },
       observeEvents(events, options) {
         assert.deepEqual(events, ["agent_attention_required"]);
-        assert.deepEqual(options, { notifications: true });
+        assert.deepEqual(options, { notifications: false });
         return {
           ready: Promise.resolve({}),
           release: async () => { released = true; },
@@ -350,16 +349,17 @@ test("后台监听订阅 agent_attention_required 并在断连/中止时干净�
   });
 
   for (let i = 0; i < 20 && !attentionHandler; i++) await new Promise((r) => setTimeout(r, 5));
-  attentionHandler({ agentId: "a1", reason: "finished", timestamp: "t1", shouldNotify: true });
-  attentionHandler({ agentId: "a1", reason: "finished", timestamp: "t1", shouldNotify: true });
+  attentionHandler({ agentId: "a1", reason: "finished", timestamp: "t1", shouldNotify: false });
+  attentionHandler({ agentId: "a1", reason: "finished", timestamp: "t1", shouldNotify: false });
   attentionHandler({ agentId: "a2", reason: "error", timestamp: "t2", shouldNotify: false });
   controller.abort();
   statusHandler?.({ status: "disconnected" });
   await watcher.done;
 
-  assert.equal(emitted.length, 1);
+  assert.equal(emitted.length, 2);
   assert.equal(emitted[0].agentId, "a1");
   assert.equal(emitted[0].serverId, "srv_test");
+  assert.equal(emitted[1].agentId, "a2");
   assert.equal(released, true);
   assert.equal(closed, true);
 });

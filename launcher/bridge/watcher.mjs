@@ -18,6 +18,13 @@ const REASON_BODIES = {
   error: "任务遇到异常，点击打开 Paseo 查看详情。",
 };
 
+const GENERIC_TITLES = new Set([
+  "agent finished",
+  "permission required",
+  "agent error",
+  "agent needs attention",
+]);
+
 function clip(value, max = 180) {
   if (typeof value !== "string") return "";
   const clean = value.replace(/\s+/g, " ").trim();
@@ -30,11 +37,12 @@ function safeId(value) {
 
 /**
  * 将 Paseo 守护进程推送的 agent_attention_required 事件归一化为固定 JSON 通知载荷。
- * 忽略不应打扰用户的事件（shouldNotify === false）及非预期 reason。
+ * 注意：当 Paseo 桌面版关闭时，守护进程的 computeNotificationPlan 因无活跃前台客户端会把
+ * WebSocket 上的 shouldNotify 置为 false（转走远程 Push）。因此后台监听不能按 shouldNotify
+ * 丢弃事件，而是由 Swift 侧在 Paseo 桌面版未运行时接管本地通知，运行中则静默防重。
  */
 export function formatAttentionEvent(event, fallbackServerId = "") {
   if (!event || typeof event !== "object") return null;
-  if (event.shouldNotify === false) return null;
   const reason = ALLOWED_REASONS.has(event.reason) ? event.reason : null;
   const agentId = safeId(event.agentId || event.notification?.data?.agentId);
   if (!reason || !agentId) return null;
@@ -43,7 +51,7 @@ export function formatAttentionEvent(event, fallbackServerId = "") {
   const rawTitle = clip(event.notification?.title, 100);
   const rawBody = clip(event.notification?.body, 180);
   const title = REASON_TITLES[reason];
-  const subtitle = rawTitle && rawTitle !== title ? rawTitle : "";
+  const subtitle = rawTitle && rawTitle !== title && !GENERIC_TITLES.has(rawTitle.toLowerCase()) ? rawTitle : "";
   const body = rawBody || REASON_BODIES[reason];
   const timestamp = clip(event.timestamp, 64);
 
@@ -110,6 +118,8 @@ export async function watchAttention({
       clientType: "cli",
       connectTimeoutMs: 5000,
       reconnect: { enabled: false },
+      // 声明支持无项目工作区，避免守护进程按工作区过滤掉此类任务的注意力事件。
+      capabilities: { projectless_workspaces: true },
       logger: { debug() {}, info() {}, warn() {}, error() {} },
     });
     await client.connect();
@@ -159,7 +169,8 @@ export async function watchAttention({
           const formatted = formatAttentionEvent(event, serverId);
           if (formatted && accept(formatted)) writeLine(formatted);
         });
-        subscription = client.observeEvents(["agent_attention_required"], { notifications: true });
+        // notifications: false 避免影响桌面版/手机端的前台活跃通知规划，同时仍接收全部注意力事件。
+        subscription = client.observeEvents(["agent_attention_required"], { notifications: false });
         await subscription.ready;
         await disconnected;
       } catch {
