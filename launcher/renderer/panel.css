@@ -62,59 +62,59 @@
   }
 }
 
-/* macOS 26 原生 Liquid Glass（.clear 通透材质）：底色近乎全透明，保留最轻的托底与对比度微调，透出自然背景 */
+/* macOS 26 原生 Liquid Glass（.clear + 适中烟熏托底）：介于完全通透与实底之间的黄金透明感 */
 :root[data-surface="liquid-glass"] {
-  --bg: rgba(255, 255, 255, 0.06);
-  --tray-bg: rgba(15, 23, 42, 0.035);
-  --bar-bg: rgba(59, 110, 245, 0.05);
+  --bg: rgba(250, 251, 254, 0.42);
+  --tray-bg: rgba(15, 23, 42, 0.05);
+  --bar-bg: rgba(59, 110, 245, 0.06);
   --text: #101218;
-  --text-secondary: #262a36;
-  --muted: #525769;
-  --pill-bg: rgba(255, 255, 255, 0.24);
-  --pill-hover: rgba(255, 255, 255, 0.40);
+  --text-secondary: #282c38;
+  --muted: #54596b;
+  --pill-bg: rgba(15, 23, 42, 0.06);
+  --pill-hover: rgba(15, 23, 42, 0.11);
   --pill-border: rgba(15, 23, 42, 0.09);
-  --line: rgba(15, 23, 42, 0.08);
-  --surface-popover: rgba(255, 255, 255, 0.72);
+  --line: rgba(15, 23, 42, 0.085);
+  --surface-popover: rgba(255, 255, 255, 0.82);
   --rim: transparent;
   --specular: transparent;
   --radius-window: 22px;
 }
 
 :root[data-surface="vibrancy"] {
-  --bg: rgba(255, 255, 255, 0.08);
-  --tray-bg: rgba(15, 23, 42, 0.04);
-  --text-secondary: #2d313f;
-  --muted: #5b6072;
-  --surface-popover: rgba(255, 255, 255, 0.78);
+  --bg: rgba(255, 255, 255, 0.16);
+  --tray-bg: rgba(15, 23, 42, 0.048);
+  --text-secondary: #2f3342;
+  --muted: #5d6274;
+  --surface-popover: rgba(255, 255, 255, 0.84);
   --radius-window: 20px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-surface="liquid-glass"] {
-    --bg: rgba(14, 15, 20, 0.08);
-    --tray-bg: rgba(0, 0, 0, 0.11);
-    --bar-bg: rgba(108, 155, 255, 0.09);
-    --text: #ffffff;
-    --text-secondary: rgba(255, 255, 255, 0.84);
-    --muted: rgba(255, 255, 255, 0.62);
+    --bg: rgba(18, 20, 26, 0.38);
+    --tray-bg: rgba(0, 0, 0, 0.15);
+    --bar-bg: rgba(108, 155, 255, 0.10);
+    --text: #fafbfd;
+    --text-secondary: rgba(255, 255, 255, 0.85);
+    --muted: rgba(255, 255, 255, 0.60);
     --pill-bg: rgba(255, 255, 255, 0.10);
-    --pill-hover: rgba(255, 255, 255, 0.18);
-    --pill-border: rgba(255, 255, 255, 0.12);
+    --pill-hover: rgba(255, 255, 255, 0.17);
+    --pill-border: rgba(255, 255, 255, 0.11);
     --line: rgba(255, 255, 255, 0.10);
-    --surface-popover: rgba(22, 24, 32, 0.68);
+    --surface-popover: rgba(22, 24, 32, 0.78);
   }
 
   :root[data-surface="vibrancy"] {
-    --bg: rgba(16, 17, 22, 0.12);
-    --tray-bg: rgba(0, 0, 0, 0.14);
-    --text: #fbfcfe;
+    --bg: rgba(18, 19, 24, 0.22);
+    --tray-bg: rgba(0, 0, 0, 0.17);
+    --text: #f8f9fb;
     --text-secondary: rgba(255, 255, 255, 0.84);
-    --muted: rgba(255, 255, 255, 0.62);
-    --surface-popover: rgba(22, 24, 32, 0.74);
+    --muted: rgba(255, 255, 255, 0.60);
+    --surface-popover: rgba(22, 24, 32, 0.80);
   }
 
   :root[data-surface="liquid-glass"] body {
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    text-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.22);
   }
 }
 
