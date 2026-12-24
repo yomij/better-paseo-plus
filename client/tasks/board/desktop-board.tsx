@@ -28,7 +28,7 @@ import { SWITCH_MS } from "../../ui/switch-track";
 import { LANES, boardKeyReducer, clampFocus, boardLaneLayout, type BoardFocus, type LaneShape } from "./navigation";
 import { BoardNavigationHandlers, hostOwnsNavigation, isBoardMoveKey, useBoardNavigationReady } from "./navigation-shortcuts";
 import { menuChrome } from "../../ui/menu/menu-model";
-import { NewConversationPicker, type PickerAnchor } from "../../plus/new-conversation-picker";
+import { NewConversationPicker } from "../../plus/new-conversation-picker";
 import { NEW_CONVERSATION_SHORTCUT_HINT, NewConversationShortcutHandler } from "../../plus/new-conversation-shortcut";
 import { DetailsSidebar } from "./details-sidebar";
 import { selectedCard, selectionReady, useSelectionGone } from "./selected-card";
@@ -278,14 +278,11 @@ export function DesktopBoard(props: {
   // Why a floating panel is up for the moment: a card's click or tap (it goes with its card) or the switch.
   const [shown, setShown] = useState<"card" | "switch" | null>(null);
   const [selection, dispatch] = useReducer(selectionReducer, NO_SELECTION);
-  const [createAnchor, setCreateAnchor] = useState<PickerAnchor | null>(null);
-  const toggleCreatePicker = useCallback((anchor: PickerAnchor) => {
+  const [creating, setCreating] = useState(false);
+  const toggleCreate = useCallback(() => {
     setMenu(null);
-    setCreateAnchor((current) => (current === anchor ? null : anchor));
+    setCreating((current) => !current);
   }, []);
-  const openToolbarCreate = useCallback(() => toggleCreatePicker("toolbar"), [toggleCreatePicker]);
-  const openLaneCreate = useCallback(() => toggleCreatePicker("lane"), [toggleCreatePicker]);
-  const openShortcutCreate = useCallback(() => toggleCreatePicker("shortcut"), [toggleCreatePicker]);
   const [createdId, setCreatedId] = useState<string | null>(null);
   const [maximized, setMaximized] = useState(false);
   const [boardWidth, setBoardWidth] = useState(0);
@@ -930,17 +927,21 @@ export function DesktopBoard(props: {
         if (searchRef.current?.isFocused() && String(event.nativeEvent.target) !== String(findNodeHandle(searchRef.current))) searchRef.current.blur();
         return false;
       } : undefined}>
-      {navigationReady ? <BoardNavigationHandlers active={live.visible && !menu && !filtersOpen && createAnchor === null} move={(key) => {
+      {navigationReady ? <BoardNavigationHandlers active={live.visible && !menu && !filtersOpen && !creating} move={(key) => {
         const target = keyTarget();
         if (!target || target.root?.querySelector?.('[data-testid="desktop-more-menu"]')) return false;
         return navigate(key, target);
       }} /> : null}
-      {!touch ? <NewConversationShortcutHandler active={live.visible && !menu && !filtersOpen && createAnchor === null} rootRef={rootRef} onTrigger={openShortcutCreate} /> : null}
-      {createAnchor ? <NewConversationPicker board={live} theme={theme} anchor={createAnchor}
-        topOffset={createAnchor === "lane" ? (boardTop > 0 ? boardTop + taskControlHeight(40, scale) : taskControlHeight(48, scale) + 52) : taskControlHeight(48, scale) + (createAnchor === "shortcut" ? 12 : 4)}
+      {!touch ? <NewConversationShortcutHandler active={live.visible && !menu && !filtersOpen && !creating} rootRef={rootRef} onTrigger={toggleCreate} /> : null}
+      {creating ? <NewConversationPicker board={live} theme={theme}
         selected={selection.host ? undefined : selectedCard(live, selection)}
-        onClose={() => setCreateAnchor(null)} onCreated={(id) => {
-          setCreateAnchor(null);
+        onClose={() => setCreating(false)}
+        onContinue={(card) => {
+          setCreating(false);
+          showCard(card);
+        }}
+        onCreated={(id) => {
+          setCreating(false);
           setCreatedId(id);
         }} /> : null}
       {touch ? <TabletToolbar
@@ -954,7 +955,7 @@ export function DesktopBoard(props: {
         sidebar={sidebarToggle}
         emptyLanes={emptyLanesSwitch}
       /> : <DesktopToolbar
-        onCreate={openToolbarCreate}
+        onCreate={toggleCreate}
         expand={canExpand ? { maximized, toggle: () => setMaximized(!maximized) } : undefined}
         board={live}
         theme={theme}
@@ -1040,7 +1041,7 @@ export function DesktopBoard(props: {
                       sizing={`${sizing}|${collapsedState.includes(id)}`}
                       enter={id === "archived" && archivedSwitch.phase === "enter"}
                       leaving={id === "archived" && archivedSwitch.phase === "leave"}
-                      onCreate={!touch && id === "needs_input" ? openLaneCreate : undefined}
+                      onCreate={!touch && id === "needs_input" ? toggleCreate : undefined}
                       onToggle={toggleLane[id]}
                       board={board}
                       callbacks={callbacks}

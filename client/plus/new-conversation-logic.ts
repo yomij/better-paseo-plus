@@ -4,13 +4,14 @@ import { distinctLabels } from "../tasks/board/filter-options";
 import { matchesSearch, searchWords } from "../tasks/board/search";
 import type { WorkspaceOption } from "../tasks/data";
 import { devicePreferenceStorage } from "../tasks/device-preferences";
-import { LANE_ORDER, type LaneModel, type TaskCard } from "../tasks/model";
+import { LANE_ORDER, type LaneId, type LaneModel, type TaskCard } from "../tasks/model";
 
 const savedSelectionSchema = z.object({
   provider: z.string().optional(),
   model: z.string().optional(),
   thinking: z.string().optional(),
   mode: z.string().optional(),
+  projectId: z.string().optional(),
   workspaceId: z.string().optional(),
 });
 
@@ -25,10 +26,16 @@ export interface ReadyProviderModel {
   defaultThinkingOptionId?: string | null;
 }
 
+export interface ProviderModeOption {
+  id: string;
+  label: string;
+}
+
 export interface ReadyProvider {
   provider: string;
   label: string;
   models?: readonly ReadyProviderModel[];
+  modes?: readonly ProviderModeOption[];
 }
 
 export interface CreationAttempt {
@@ -36,51 +43,44 @@ export interface CreationAttempt {
   key: string;
 }
 
-export interface WorkspacePickerItem {
-  kind: "workspace";
-  key: string;
-  workspaceId: string;
+export interface LocalWorkspaceEntry {
+  id: string;
   name: string;
+  folder?: string | null;
   projectId: string | null;
   projectName: string;
   projectKey: string | null;
   projectIcon: string | null;
   projectPath: string | null;
-  badge?: "current" | "last";
+  latestAt: number;
 }
 
-export interface ProjectPickerItem {
-  kind: "new-project";
-  key: string;
-  projectId: string;
-  projectName: string;
-  projectPath: string;
-  projectKind?: string;
-}
-
-export type PickerRow = WorkspacePickerItem | ProjectPickerItem;
-
-export interface PickerGroup {
+export interface LocalProjectEntry {
   key: string;
   projectId: string | null;
   projectName: string;
   projectKey: string | null;
   projectIcon: string | null;
   projectPath: string | null;
-  projectKind?: string;
-  items: WorkspacePickerItem[];
-}
-
-export interface CreatableProject {
-  projectId: string;
-  projectName: string;
-  projectPath: string;
-  projectKey: string | null;
-  projectIcon: string | null;
   isGit: boolean;
+  latestAt: number;
+  workspaces: LocalWorkspaceEntry[];
+}
+
+export interface RecentConversationEntry {
+  card: TaskCard;
+  id: string;
+  title: string;
+  lane: LaneId;
+  projectId: string | null;
+  projectName: string | null;
+  workspaceName: string | null;
+  updatedAt: number;
 }
 
 export const NO_PROJECT_ID = "no-project";
+export const NEW_DIR_WORKSPACE = "__new_dir__";
+export const NEW_WORKTREE_WORKSPACE = "__new_worktree__";
 
 function selectionStorage(hostId: string) {
   // 同名服务商在不同主机上的工作区和模型可能不同，偏好按主机隔离存储。
@@ -143,6 +143,7 @@ export async function loadReadyProviders(api: Pick<PaseoApi, "providers">): Prom
   const disabled = new Set(snapshot.entries.filter((entry) => entry.enabled === false).map((entry) => entry.provider));
   const labels = new Map(snapshot.entries.map((entry) => [entry.provider, entry.label || entry.provider]));
   const modelsByProvider = new Map(snapshot.entries.map((entry) => [entry.provider, entry.models]));
+  const modesByProvider = new Map(snapshot.entries.map((entry) => [entry.provider, entry.modes]));
 
   const ready: ReadyProvider[] = snapshot.entries
     .filter(isProviderReady)
@@ -150,6 +151,7 @@ export async function loadReadyProviders(api: Pick<PaseoApi, "providers">): Prom
       provider: entry.provider,
       label: entry.label || entry.provider,
       models: entry.models,
+      modes: entry.modes?.map((mode) => ({ id: mode.id, label: mode.label })),
     }));
 
   if (ready.length > 0 || typeof api.providers.listAvailable !== "function") {
@@ -164,22 +166,58 @@ export async function loadReadyProviders(api: Pick<PaseoApi, "providers">): Prom
         provider: entry.provider,
         label: labels.get(entry.provider) ?? entry.provider,
         models: modelsByProvider.get(entry.provider),
+        modes: modesByProvider.get(entry.provider)?.map((mode) => ({ id: mode.id, label: mode.label })),
       }));
   } catch {
     return ready;
   }
 }
 
-/** 扫描当前本机看板所有卡片，提取每个工作区和整台主机的最近活跃记录。 */
-export function collectLocalActivity(lanes: Record<string, LaneModel>): {
+/** 并行读取单个 Agent 服务商的可选模型与权限模式（失败时自动降级到快照数据）。 */
+export async function loadProviderCatalog(
+  api: Pick<PaseoApi, "providers">,
+  provider: string,
+  readyEntry?: ReadyProvider,
+): Promise<{ models: ReadyProviderModel[]; modes: ProviderModeOption[]; error: string | null }> {
+  let rawModels: readonly ReadyProviderModel[] = [];
+  let rawModes: readonly ProviderModeOption[] = readyEntry?.modes ?? [];
+  let catalogError: string | null = null;
+
+  const [modelsRes, modesRes] = await Promise.all([
+    api.providers.listModels(provider).catch((reason: unknown) => {
+      catalogError = reason instanceof Error ? reason.message : String(reason);
+      return null;
+    }),
+    typeof api.providers.listModes === "function"
+      ? api.providers.listModes(provider).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  if (modelsRes?.error) catalogError = modelsRes.error;
+  if (modelsRes?.models?.length) rawModels = modelsRes.models;
+  else if (readyEntry?.models?.length) rawModels = readyEntry.models;
+
+  if (modesRes?.modes?.length) {
+    rawModes = modesRes.modes.map((mode) => ({ id: mode.id, label: mode.label }));
+  }
+
+  const models = rawModels.filter((item) => item.isSelectable !== false);
+  return { models, modes: [...rawModes], error: models.length ? null : catalogError };
+}
+
+/** 扫描当前本机看板卡片，汇总工作区活跃度、最近卡片以及可接续的历史对话。 */
+export function collectLocalBoardState(lanes: Record<string, LaneModel>): {
   workspaceLatestAt: Map<string, number>;
   workspaceLatestCard: Map<string, TaskCard>;
   hostLatestCard: TaskCard | undefined;
   providerLatestCard: Map<string, TaskCard>;
+  continuable: RecentConversationEntry[];
 } {
   const workspaceLatestAt = new Map<string, number>();
   const workspaceLatestCard = new Map<string, TaskCard>();
   const providerLatestCard = new Map<string, TaskCard>();
+  const seen = new Set<string>();
+  const continuable: RecentConversationEntry[] = [];
   let hostLatestCard: TaskCard | undefined;
   let hostLatestAt = -1;
 
@@ -203,9 +241,139 @@ export function collectLocalActivity(lanes: Record<string, LaneModel>): {
         const prevAt = prev ? (Date.parse(prev.timing.updatedAt || prev.timing.createdAt || "") || 0) : -1;
         if (at >= prevAt) providerLatestCard.set(card.provider, card);
       }
+      // 未归档的本机真实对话均可直接接续（发追问或直达侧栏）。
+      if (!card.archived && !seen.has(card.id)) {
+        seen.add(card.id);
+        continuable.push({
+          card,
+          id: card.id,
+          title: card.title.trim() || card.location.workspaceTitle || card.location.workspaceName || card.id,
+          lane: laneId,
+          projectId: card.location.projectId ?? null,
+          projectName: card.location.projectName ?? null,
+          workspaceName: card.location.workspaceTitle ?? card.location.workspaceName ?? null,
+          updatedAt: at,
+        });
+      }
     }
   }
-  return { workspaceLatestAt, workspaceLatestCard, hostLatestCard, providerLatestCard };
+
+  continuable.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { workspaceLatestAt, workspaceLatestCard, hostLatestCard, providerLatestCard, continuable };
+}
+
+/** 按关键词过滤可接续对话；未输入搜索词时，优先把当前所选项目的对话排到前面。 */
+export function filterContinuableConversations(
+  items: readonly RecentConversationEntry[],
+  query: string,
+  preferProjectId?: string | null,
+): RecentConversationEntry[] {
+  const words = searchWords(query);
+  const matched = words.length
+    ? items.filter((item) => matchesSearch([item.title, item.projectName ?? undefined, item.workspaceName ?? undefined], words))
+    : [...items];
+  if (!preferProjectId || words.length) return matched;
+  return matched.sort((a, b) => {
+    const aMatch = Number(a.projectId === preferProjectId);
+    const bMatch = Number(b.projectId === preferProjectId);
+    if (aMatch !== bMatch) return bMatch - aMatch;
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+/** 整理本机项目及其工作区（合并目录中的空项目），按最近活跃度降序排列。 */
+export function buildLocalProjects(input: {
+  workspaces: readonly WorkspaceOption[];
+  catalog: readonly PaseoProject[] | null;
+  workspaceLatestAt: ReadonlyMap<string, number>;
+  preferredWorkspaceId?: string;
+}): LocalProjectEntry[] {
+  const local = input.workspaces.filter((item) => !item.foreign);
+  const catalogById = new Map((input.catalog ?? []).map((item) => [item.projectId, item]));
+  const map = new Map<string, {
+    key: string;
+    projectId: string | null;
+    projectName: string;
+    projectKey: string | null;
+    projectIcon: string | null;
+    projectPath: string | null;
+    isGit: boolean;
+    rawWorkspaces: WorkspaceOption[];
+  }>();
+
+  for (const ws of local) {
+    const key = ws.projectId ?? NO_PROJECT_ID;
+    const cat = ws.projectId ? catalogById.get(ws.projectId) : undefined;
+    let entry = map.get(key);
+    if (!entry) {
+      entry = {
+        key,
+        projectId: ws.projectId,
+        projectName: cat?.projectCustomName?.trim() || cat?.projectDisplayName || ws.projectName,
+        projectKey: ws.projectKey ?? null,
+        projectIcon: ws.projectIcon ?? null,
+        projectPath: cat?.projectRootPath || ws.projectPath || null,
+        isGit: cat?.projectKind === "git",
+        rawWorkspaces: [],
+      };
+      map.set(key, entry);
+    }
+    entry.rawWorkspaces.push(ws);
+  }
+
+  for (const project of input.catalog ?? []) {
+    if (!project.projectRootPath || map.has(project.projectId)) continue;
+    map.set(project.projectId, {
+      key: project.projectId,
+      projectId: project.projectId,
+      projectName: project.projectCustomName?.trim() || project.projectDisplayName,
+      projectKey: null,
+      projectIcon: null,
+      projectPath: project.projectRootPath,
+      isGit: project.projectKind === "git",
+      rawWorkspaces: [],
+    });
+  }
+
+  const projects: LocalProjectEntry[] = [];
+  for (const item of map.values()) {
+    const labeled = distinctLabels(
+      item.rawWorkspaces.map((ws) => ({ id: ws.id, label: ws.name, count: 0, on: false })),
+      item.rawWorkspaces,
+    );
+    const labelById = new Map(labeled.map((entry) => [entry.id, entry.label]));
+    const workspaces: LocalWorkspaceEntry[] = item.rawWorkspaces
+      .map((ws) => ({
+        id: ws.id,
+        name: labelById.get(ws.id) ?? ws.name,
+        folder: ws.folder,
+        projectId: item.projectId,
+        projectName: item.projectName,
+        projectKey: item.projectKey,
+        projectIcon: item.projectIcon,
+        projectPath: item.projectPath,
+        latestAt: ws.id === input.preferredWorkspaceId
+          ? Number.MAX_SAFE_INTEGER
+          : (input.workspaceLatestAt.get(ws.id) ?? 0),
+      }))
+      .sort((a, b) => (b.latestAt - a.latestAt) || a.name.localeCompare(b.name));
+
+    const latestAt = workspaces.reduce((max, ws) => Math.max(max, ws.latestAt), 0);
+    projects.push({
+      key: item.key,
+      projectId: item.projectId,
+      projectName: item.projectName,
+      projectKey: item.projectKey,
+      projectIcon: item.projectIcon,
+      projectPath: item.projectPath,
+      isGit: item.isGit,
+      latestAt,
+      workspaces,
+    });
+  }
+
+  projects.sort((a, b) => (b.latestAt - a.latestAt) || a.projectName.localeCompare(b.projectName));
+  return projects;
 }
 
 /** 按「手动选择 > 上次偏好 > 当前选中卡片 > 看板筛选 > 主机最近卡片 > 首个可用」决定默认服务商。 */
@@ -232,218 +400,58 @@ export function pickDefaultProvider(input: {
   return input.ready[0]?.provider ?? "";
 }
 
-/**
- * 为已选服务商自动解析最合适的默认模型（以及沿用合法的思考等级）：
- * 优先采用同一工作区最近任务 -> 上次偏好 -> 当前选中卡片 -> 本机同服务商最近任务 -> 服务商默认模型。
- */
-export async function resolveAgentConfig(input: {
-  api: Pick<PaseoApi, "providers">;
+/** 按「手动选择 > 工作区最近任务 > 上次偏好 > 当前选中卡片 > 同服务商最近任务 > 服务商默认」选出默认模型。 */
+export function pickDefaultModel(input: {
+  models: readonly ReadyProviderModel[];
   provider: string;
-  readyEntry?: ReadyProvider;
+  override?: string;
   workspaceCard?: TaskCard;
   selectedCard?: TaskCard;
   providerCard?: TaskCard;
   saved?: SavedNewConversationSelection | null;
-  zh: boolean;
-}): Promise<{ provider: string; model: string; thinkingOptionId?: string }> {
-  const { api, provider, readyEntry, workspaceCard, selectedCard, providerCard, saved, zh } = input;
-  let rawModels: readonly ReadyProviderModel[] = [];
-  let catalogError: string | null = null;
-  try {
-    const catalog = await api.providers.listModels(provider);
-    if (catalog.error) catalogError = catalog.error;
-    if (catalog.models?.length) rawModels = catalog.models;
-  } catch (reason) {
-    catalogError = reason instanceof Error ? reason.message : String(reason);
-  }
-  if (!rawModels.length && readyEntry?.models?.length) {
-    rawModels = readyEntry.models;
-  }
-  const selectable = rawModels.filter((item) => item.isSelectable !== false);
-  if (!selectable.length) {
-    throw new Error(catalogError || (zh ? "该 Agent 暂无可用模型，请切换底部其他 Agent" : "No selectable models for this provider. Switch provider below."));
-  }
-
-  const preferredModels = [
-    workspaceCard?.provider === provider ? workspaceCard.model : undefined,
-    saved?.provider === provider ? saved.model : undefined,
-    selectedCard?.provider === provider ? selectedCard.model : undefined,
-    providerCard?.provider === provider ? providerCard.model : undefined,
+}): ReadyProviderModel | undefined {
+  if (!input.models.length) return undefined;
+  const preferred = [
+    input.override,
+    input.workspaceCard?.provider === input.provider ? input.workspaceCard.model : undefined,
+    input.saved?.provider === input.provider ? input.saved.model : undefined,
+    input.selectedCard?.provider === input.provider ? input.selectedCard.model : undefined,
+    input.providerCard?.provider === input.provider ? input.providerCard.model : undefined,
   ];
-  let chosen = preferredModels
-    .map((id) => (id ? selectable.find((item) => item.id === id) : undefined))
-    .find((item): item is ReadyProviderModel => Boolean(item));
-  if (!chosen) {
-    chosen = selectable.find((item) => item.isDefault) ?? selectable[0]!;
+  for (const id of preferred) {
+    if (!id) continue;
+    const hit = input.models.find((item) => item.id === id);
+    if (hit) return hit;
   }
-
-  const thinkingOptions = chosen.thinkingOptions ?? [];
-  const savedThinking = saved?.provider === provider && saved?.model === chosen.id ? saved.thinking : undefined;
-  const thinkingOptionId = savedThinking && thinkingOptions.some((item) => item.id === savedThinking)
-    ? savedThinking
-    : undefined;
-
-  return { provider, model: chosen.id, ...(thinkingOptionId ? { thinkingOptionId } : null) };
+  return input.models.find((item) => item.isDefault) ?? input.models[0];
 }
 
-/** 整理本机工作区与未建工作区的项目列表，按最近活跃度排序并支持关键词搜索。 */
-export function buildPickerData(input: {
-  workspaces: readonly WorkspaceOption[];
-  catalog: readonly PaseoProject[] | null;
-  workspaceLatestAt: ReadonlyMap<string, number>;
-  currentWorkspaceId?: string;
-  lastWorkspaceId?: string;
-  query: string;
-}): {
-  groups: PickerGroup[];
-  emptyProjects: ProjectPickerItem[];
-  flatRows: PickerRow[];
-  creatableProjects: CreatableProject[];
-} {
-  const local = input.workspaces.filter((item) => !item.foreign);
-  const catalogById = new Map((input.catalog ?? []).map((item) => [item.projectId, item]));
-  const grouped = new Map<string, {
-    projectId: string | null;
-    projectName: string;
-    projectKey: string | null;
-    projectIcon: string | null;
-    projectPath: string | null;
-    projectKind?: string;
-    rawItems: WorkspaceOption[];
-  }>();
-
-  for (const ws of local) {
-    const key = ws.projectId ?? NO_PROJECT_ID;
-    const cat = ws.projectId ? catalogById.get(ws.projectId) : undefined;
-    let group = grouped.get(key);
-    if (!group) {
-      group = {
-        projectId: ws.projectId,
-        projectName: cat?.projectCustomName?.trim() || cat?.projectDisplayName || ws.projectName,
-        projectKey: ws.projectKey ?? null,
-        projectIcon: ws.projectIcon ?? null,
-        projectPath: cat?.projectRootPath || ws.projectPath || null,
-        projectKind: cat?.projectKind,
-        rawItems: [],
-      };
-      grouped.set(key, group);
-    }
-    group.rawItems.push(ws);
+/** 根据项目与模式构造创建工作区的 source 参数。 */
+export function buildWorkspaceSource(project: Pick<LocalProjectEntry, "projectId" | "projectPath" | "isGit">, worktree: boolean): PaseoWorkspaceCreateOptions["source"] {
+  if (!project.projectId || !project.projectPath) {
+    throw new Error("Missing project path");
   }
-
-  const scoreOf = (ws: WorkspaceOption) => {
-    const base = input.workspaceLatestAt.get(ws.id) ?? 0;
-    if (ws.id === input.currentWorkspaceId) return Number.MAX_SAFE_INTEGER;
-    if (ws.id === input.lastWorkspaceId) return Number.MAX_SAFE_INTEGER - 1;
-    return base;
-  };
-
-  const words = searchWords(input.query);
-  const groups: PickerGroup[] = [];
-
-  for (const [key, group] of grouped) {
-    const labeled = distinctLabels(
-      group.rawItems.map((ws) => ({ id: ws.id, label: ws.name, count: 0, on: false })),
-      group.rawItems,
-    );
-    const labelById = new Map(labeled.map((item) => [item.id, item.label]));
-    const sorted = [...group.rawItems].sort((a, b) => {
-      const diff = scoreOf(b) - scoreOf(a);
-      return diff !== 0 ? diff : (labelById.get(a.id) ?? a.name).localeCompare(labelById.get(b.id) ?? b.name);
-    });
-    const items: WorkspacePickerItem[] = [];
-    for (const ws of sorted) {
-      const displayName = labelById.get(ws.id) ?? ws.name;
-      if (words.length && !matchesSearch([group.projectName, displayName, ws.folder ?? undefined], words)) continue;
-      items.push({
-        kind: "workspace",
-        key: `ws:${ws.id}`,
-        workspaceId: ws.id,
-        name: displayName,
-        projectId: group.projectId,
-        projectName: group.projectName,
-        projectKey: group.projectKey,
-        projectIcon: group.projectIcon,
-        projectPath: group.projectPath,
-        badge: ws.id === input.currentWorkspaceId ? "current" : ws.id === input.lastWorkspaceId ? "last" : undefined,
-      });
-    }
-    if (items.length > 0) {
-      groups.push({
-        key,
-        projectId: group.projectId,
-        projectName: group.projectName,
-        projectKey: group.projectKey,
-        projectIcon: group.projectIcon,
-        projectPath: group.projectPath,
-        projectKind: group.projectKind,
-        items,
-      });
-    }
-  }
-
-  const groupScore = (group: PickerGroup) => {
-    let max = -1;
-    for (const item of group.items) {
-      const ws = local.find((candidate) => candidate.id === item.workspaceId);
-      if (ws) max = Math.max(max, scoreOf(ws));
-    }
-    return max;
-  };
-  groups.sort((a, b) => {
-    const diff = groupScore(b) - groupScore(a);
-    return diff !== 0 ? diff : a.projectName.localeCompare(b.projectName);
-  });
-
-  // 目录里尚无工作区的项目也列出来，点一下就能顺手建工作区并开聊。
-  const emptyProjects: ProjectPickerItem[] = [];
-  for (const project of input.catalog ?? []) {
-    if (grouped.has(project.projectId) || !project.projectRootPath) continue;
-    const projectName = project.projectCustomName?.trim() || project.projectDisplayName;
-    if (words.length && !matchesSearch([projectName, project.projectRootPath], words)) continue;
-    emptyProjects.push({
-      kind: "new-project",
-      key: `prj:${project.projectId}`,
-      projectId: project.projectId,
-      projectName,
-      projectPath: project.projectRootPath,
-      projectKind: project.projectKind,
-    });
-  }
-
-  // 所有带有效项目路径的本机项目均支持「新建工作区」（不受当前工作区搜索词影响）。
-  const creatableMap = new Map<string, CreatableProject>();
-  for (const group of grouped.values()) {
-    if (!group.projectId || !group.projectPath) continue;
-    creatableMap.set(group.projectId, {
-      projectId: group.projectId,
-      projectName: group.projectName,
-      projectPath: group.projectPath,
-      projectKey: group.projectKey,
-      projectIcon: group.projectIcon,
-      isGit: group.projectKind === "git",
-    });
-  }
-  for (const project of input.catalog ?? []) {
-    if (!project.projectRootPath) continue;
-    const existing = creatableMap.get(project.projectId);
-    creatableMap.set(project.projectId, {
-      projectId: project.projectId,
-      projectName: project.projectCustomName?.trim() || project.projectDisplayName,
-      projectPath: project.projectRootPath,
-      projectKey: existing?.projectKey ?? null,
-      projectIcon: existing?.projectIcon ?? null,
-      isGit: project.projectKind === "git",
-    });
-  }
-
-  const flatRows: PickerRow[] = [...groups.flatMap((group) => group.items), ...emptyProjects];
-  return { groups, emptyProjects, flatRows, creatableProjects: [...creatableMap.values()] };
-}
-
-/** 根据所选项目构造创建工作区的 source 参数（支持共用目录或新建 Git Worktree）。 */
-export function buildWorkspaceSource(project: CreatableProject, worktree: boolean): PaseoWorkspaceCreateOptions["source"] {
   return worktree && project.isGit
     ? { kind: "worktree", projectId: project.projectId, cwd: project.projectPath, action: "branch-off" }
     : { kind: "directory", projectId: project.projectId, path: project.projectPath };
+}
+
+/** 向已有对话发送追问：运行中优先排队发送（兼容旧版宿主自动回退普通 send）。 */
+export async function sendFollowUpMessage(
+  api: Pick<PaseoApi, "agents">,
+  card: Pick<TaskCard, "id" | "status">,
+  text: string,
+): Promise<void> {
+  const handle = api.agents.ref(card.id);
+  if (card.status === "running") {
+    try {
+      // 锁定的 0.16 类型定义早于新版本加入的 "queue" 选项；旧版宿主不支持时会走下方回退。
+      const queueOptions = { activeTurnBehavior: "queue" } as unknown as Parameters<typeof handle.send>[1];
+      await handle.send(text, queueOptions);
+      return;
+    } catch {
+      // 旧版宿主不支持插件队列发送时回退普通 send。
+    }
+  }
+  await handle.send(text);
 }
