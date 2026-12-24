@@ -225,6 +225,22 @@ export interface TaskChild {
    * work, or only on attention). Its parent's Stop leaves it out.
    */
   stopless?: true;
+  /**
+   * 归并模式下子孙节点的树形缩进深度（0 = 直接子代理，1 = 孙代理，以此类推）。
+   * 平铺模式下省略。
+   */
+  depth?: number;
+  /**
+   * 直接父节点 ID。多层归并时（例如 爷 → Paseo 子 → Provider 孙）必须记录直接父 ID，
+   * 才能准确打开 Provider 子代理详情或跳转对应父标签页。
+   */
+  parentId?: string;
+  /** 子代理当前的失败原因摘要（用于归并态父卡片自动展开失败子项）。 */
+  error?: string | null;
+  /** 子代理当前的待审批/提问请求（用于归并态父卡片自动展开并就地处理审批）。 */
+  permission?: TaskPermission | null;
+  /** 归并模式下该子代理直接命中当前搜索或筛选条件，父卡片据此自动展开提示。 */
+  matched?: boolean;
 }
 
 export interface TaskCard {
@@ -313,6 +329,11 @@ export interface TaskCard {
    * Absent on a one-host board, where every card is the board's own host's.
    */
   host?: TaskHost;
+  /**
+   * 归并模式下该父卡片因归并的子孙代理处于更紧急状态而上浮到当前泳道。
+   * 用于区分「父任务自身需要处理」与「子代理冒泡导致的泳道上浮」。
+   */
+  bubbledFromChild?: boolean;
 }
 
 /** The host a card runs on, for the all-hosts board's host pill and routing. */

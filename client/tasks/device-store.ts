@@ -3,10 +3,16 @@ import { DEFAULT_OPEN_TASKS_SHORTCUT, validTasksShortcut } from "./shortcut-mode
 
 export const DEVICE_BOARD_FIELDS = ["hideSubtasks", "showArchived", "showEmptyGroups", "laneWidth"] as const;
 export const CARD_TITLE_LINE_COUNTS = ["1", "2", "3", "4", "all"] as const;
-const DEVICE_PREFERENCE_FIELDS = [...DEVICE_BOARD_FIELDS, "titleLines", "openShortcut", "sidebarCount", "sidebarOverview"] as const;
+const DEVICE_PREFERENCE_FIELDS = [...DEVICE_BOARD_FIELDS, "subtasksMerged", "titleLines", "openShortcut", "sidebarCount", "sidebarOverview"] as const;
 export type CardTitleLineCount = (typeof CARD_TITLE_LINE_COUNTS)[number];
 export const DEFAULT_CARD_TITLE_LINES: CardTitleLineCount = "2";
 export type DeviceBoardPreferences = Pick<TasksSettings["board"], (typeof DEVICE_BOARD_FIELDS)[number]> & {
+  /**
+   * Plus 子代理归并开关（独立可选字段，缺省视为 true）。
+   * 老设备旧记录里曾默认存过 `hideSubtasks: false`，升级后通过本字段平滑启用默认归并，
+   * 用户手动切回平级后写入 `false` 持久化记住，且不破坏旧版 bundle 解析。
+   */
+  subtasksMerged?: boolean;
   titleLines: CardTitleLineCount;
   openShortcut: string | null;
   /** Separate so older bundles still accept the entire record. */
@@ -26,6 +32,7 @@ export interface DevicePreferenceStorage {
 export function deviceBoardPreferences(board: TasksSettings["board"], sidebarCount: SidebarCount | null = null): DeviceBoardPreferences {
   return {
     hideSubtasks: board.hideSubtasks,
+    subtasksMerged: board.hideSubtasks,
     showArchived: board.showArchived,
     showEmptyGroups: board.showEmptyGroups,
     laneWidth: board.laneWidth,
@@ -40,6 +47,7 @@ function decode(raw: string): DeviceBoardPreferences {
   if (
     !value ||
     typeof value.hideSubtasks !== "boolean" ||
+    (value.subtasksMerged !== undefined && typeof value.subtasksMerged !== "boolean") ||
     typeof value.showArchived !== "boolean" ||
     typeof value.showEmptyGroups !== "boolean" ||
     !LANE_WIDTHS.includes(value.laneWidth!) ||
@@ -52,6 +60,7 @@ function decode(raw: string): DeviceBoardPreferences {
   }
   return {
     hideSubtasks: value.hideSubtasks,
+    ...(value.subtasksMerged !== undefined ? { subtasksMerged: value.subtasksMerged } : null),
     showArchived: value.showArchived,
     showEmptyGroups: value.showEmptyGroups,
     laneWidth: value.laneWidth!,
@@ -213,7 +222,12 @@ export function createDeviceTasksStore(storage: DevicePreferenceStorage, provisi
     update(patch: Partial<DeviceBoardPreferences>): Promise<void> {
       if (!state.ready || !state.values) return Promise.reject(new Error(state.error ?? "Device Tasks preferences are still loading"));
       const previous = state.values;
-      const values = { ...previous, ...patch };
+      // 更新 `hideSubtasks` 时同步持久化 `subtasksMerged`，确保用户的显式切换覆盖默认归并。
+      const normalizedPatch: Partial<DeviceBoardPreferences> =
+        patch.hideSubtasks !== undefined && patch.subtasksMerged === undefined
+          ? { ...patch, subtasksMerged: patch.hideSubtasks }
+          : patch;
+      const values = { ...previous, ...normalizedPatch };
       if (DEVICE_PREFERENCE_FIELDS.every((key) => previous[key] === values[key])) return Promise.resolve();
       const ownRevision = ++revision;
       accept(values);

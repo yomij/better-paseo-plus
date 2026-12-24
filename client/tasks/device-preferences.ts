@@ -158,6 +158,7 @@ export function defaultDeviceSidebarCount(shared: TasksSettings["sidebar"]["coun
 }
 
 export const DEFAULT_SIDEBAR_OVERVIEW = true;
+export const DEFAULT_SUBTASKS_MERGED = true;
 
 /** One device-wide record, shared by this client's boards and settings pages, never by its daemon. */
 export function useDeviceTasksPreferences(settings: TasksSettings | null, options?: { compact?: boolean; platform?: string }) {
@@ -178,7 +179,7 @@ export function useDeviceTasksPreferences(settings: TasksSettings | null, option
       ...settings,
       board: {
         ...settings.board,
-        ...(local ? { hideSubtasks: local.hideSubtasks, showArchived: local.showArchived, showEmptyGroups: local.showEmptyGroups, laneWidth: local.laneWidth } : {}),
+        ...(local ? { hideSubtasks: local.subtasksMerged ?? DEFAULT_SUBTASKS_MERGED, showArchived: local.showArchived, showEmptyGroups: local.showEmptyGroups, laneWidth: local.laneWidth } : {}),
       },
       sidebar: { count: sidebarCount },
     };

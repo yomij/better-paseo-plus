@@ -19,7 +19,7 @@ import { hoverFill } from "../hover-fill";
 import { HoverControl } from "../hover-control";
 import { BrandMark, DETAIL_CARD, DetailActionBar, DetailCard, detailGutter, detailScrollProps, outsideIndicator, ProjectIcon, requestInSection, RoundIcon, StatusIcon, TagMark, TaskDetailCards, taskTokens, tildePath, type DetailNotice, type TaskTokens } from "../cards";
 import { TASK_TOOLBAR_METRICS } from "../toolbar-metrics";
-import { LANE_STATUS, searchMessageKey, turnRunning, type LaneId, type TaskCard } from "../model";
+import { LANE_ORDER, LANE_STATUS, hostKeyOf, searchMessageKey, turnRunning, type LaneId, type TaskCard } from "../model";
 
 import { activeStopChildren } from "../actions/stop-targets";
 import { SheetFoot, SheetScrollRoom } from "../sheet-motion";
@@ -140,7 +140,24 @@ function DetailsSidebarView(props: DetailsSidebarProps) {
   );
   const card = selectedCard(board, selection);
   useParentTitle(board, card);
-  const shown = card && selection.id ? findCard(board.lanes, selection.id, shownHost, selection.subagentParentId ?? null) !== null : false;
+  const shown = (() => {
+    if (!card || !selection.id) return false;
+    const scope = selection.subagentParentId ?? null;
+    if (findCard(board.lanes, selection.id, shownHost, scope) !== null) return true;
+    // 归并模式下子代理收纳在可见父卡片内部，不视为「被筛选隐藏」。
+    if (!board.filters.hideSubtasks) return false;
+    for (const laneId of LANE_ORDER) {
+      for (const root of board.lanes[laneId].cards) {
+        if (hostKeyOf(root) !== shownHost || root.children.length === 0) continue;
+        if (root.children.some((child) => {
+          if (child.id !== selection.id) return false;
+          if (scope !== null) return child.kind === "provider" && (child.parentId ?? root.id) === scope;
+          return child.kind !== "provider";
+        })) return true;
+      }
+    }
+    return false;
+  })();
   const back = selection.back[selection.back.length - 1];
   const backId = back?.id;
   const backCard = back ? board.cardOn(back.id, back.host ?? null, back.subagentParentId ?? null) : undefined;
@@ -334,10 +351,12 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
       questionActionsInHeader={props.questionActionsInHeader}
       back={props.backId ? { title: props.backCard?.title ?? cardStrings(board.language).parentUnknown, onPress: () => dispatch({ type: "back" }) } : null}
       notice={notice}
-      onJump={(agentId) => {
-        dispatch({ type: "jump", id: agentId });
-        // The parent or Paseo subtask runs on the host of the card shown (always a real agent).
-        props.onReveal(agentId, card.host, null);
+      onJump={(agentId, subagentParentId = null) => {
+        dispatch({ type: "jump", id: agentId, subagentParentId });
+        // 仅当目标卡本身独立显示在泳道中时滚动定位，归并子代理留在父卡内时不触发「被隐藏」提示。
+        if (findCard(board.lanes, agentId, hostKeyOf(card), subagentParentId) !== null) {
+          props.onReveal(agentId, card.host, subagentParentId);
+        }
       }}
       onSubtaskMenu={props.onMenu}
       titleUpdates={remoteCard(card) || card.subagent ? undefined : board.callbacks.titleUpdates}

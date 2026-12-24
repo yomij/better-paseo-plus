@@ -17,7 +17,7 @@ import { useTodoSummary } from "../data/todo-summary";
 import { searchTimelineEligible } from "../data/search-first-prompts";
 import { SpinnerRing } from "../cards/status-icon";
 import { tipProps } from "../cards/card-hints";
-import { hostKeyOf, readKey, remoteCard, searchMessageKey, taskKey, type LaneId, type TaskCard } from "../model";
+import { hostKeyOf, readKey, remoteCard, searchMessageKey, taskKey, type LaneId, type TaskCard, type TaskChild } from "../model";
 import { GLYPH_LINE, HAIRLINE, MOTION } from "./board-style";
 import { filterSummary, readFilterOptions } from "./filter-options";
 import type { BoardStrings } from "./strings";
@@ -436,6 +436,17 @@ export interface CardCellProps {
 export function CardCell(props: CardCellProps) {
   const { card, board } = props;
   const query = board.params.query.trim();
+  // 仅当卡片包含失败子项时汇总正在标为已读的子项键，避免其他卡片随无关 read 状态重绘。
+  const failedChildPendingKeys = card.children
+    .filter((child) => child.status === "failed")
+    .map((child) => {
+      const childCard = board.cardOn(child.id, hostKeyOf(card), child.kind === "provider" ? (child.parentId ?? card.id) : null);
+      if (!childCard || remoteCard(childCard)) return "";
+      const key = readKey(childCard);
+      return board.read.pending(key) || (childCard.subagent && board.subagentArchive.pending(key)) ? key : "";
+    })
+    .filter(Boolean)
+    .join("\u0000");
   return (
     <CardCellView
       card={card}
@@ -463,6 +474,9 @@ export function CardCell(props: CardCellProps) {
       subtasksExpanded={board.expandedSubtasks.has(taskKey(card))}
       setSubtasksExpanded={board.setSubtasksExpanded}
       permissionButtons={board.buttonsFor(card)}
+      cardOn={board.cardOn}
+      buttonsFor={board.buttonsFor}
+      failedChildPendingKeys={failedChildPendingKeys}
       // Stop and the marks belong to the board's own host.
       stopPhase={remoteCard(card) ? "idle" : board.stop.phase(card.id)}
       readPending={card.readable === true && !remoteCard(card) && (board.read.pending(readKey(card)) || (card.subagent ? board.subagentArchive.pending(readKey(card)) : false))}
@@ -511,6 +525,9 @@ interface CardCellViewProps {
   subtasksExpanded: boolean;
   setSubtasksExpanded: BoardController["setSubtasksExpanded"];
   permissionButtons: ReturnType<BoardController["buttonsFor"]>;
+  cardOn: BoardController["cardOn"];
+  buttonsFor: BoardController["buttonsFor"];
+  failedChildPendingKeys: string;
   stopPhase: ReturnType<BoardController["stop"]["phase"]>;
   readPending: boolean;
   unreadPending: boolean;
@@ -598,6 +615,19 @@ const CardCellView = memo(function CardCellView(props: CardCellViewProps) {
     setOverlay(open);
     raiseCell?.(cellKey, open);
   }, [raiseCell, cellKey]);
+  const cardHost = hostKeyOf(card);
+  const resolveChildCard = useCallback(
+    (child: TaskChild) => props.cardOn(child.id, cardHost, child.kind === "provider" ? (child.parentId ?? card.id) : null),
+    [props.cardOn, cardHost, card.id],
+  );
+  const pendingReadSet = useMemo(
+    () => (props.failedChildPendingKeys ? new Set(props.failedChildPendingKeys.split("\u0000")) : null),
+    [props.failedChildPendingKeys],
+  );
+  const isChildReadPending = useCallback(
+    (childCard: TaskCard) => pendingReadSet?.has(readKey(childCard)) === true,
+    [pendingReadSet],
+  );
   // The slot is what the lane motion measures; the card inside it is what moves.
   return (
     <View ref={nodeRef} collapsable={false} style={overlay ? RAISED_SLOT : undefined}>
@@ -618,6 +648,9 @@ const CardCellView = memo(function CardCellView(props: CardCellViewProps) {
             subtasksExpanded={props.subtasksExpanded}
             onSubtasksExpandedChange={props.setSubtasksExpanded}
             permissionButtons={props.permissionButtons}
+            resolveChildCard={resolveChildCard}
+            buttonsFor={props.buttonsFor}
+            isChildReadPending={isChildReadPending}
             stopPhase={props.stopPhase}
             readPending={props.readPending}
             unreadPending={props.unreadPending}

@@ -99,7 +99,7 @@ export function useTasksForm(layout?: { compact?: boolean; platform?: string }) 
     setLocalError(null);
     // The board fields, title lines and sidebar count reset; clearing sidebarCount lets
     // the device follow the layout default again (hidden on phones, shared default elsewhere).
-    try { await device.restore({ ...deviceBoardPreferences(DEFAULT_TASKS_SETTINGS.board), openShortcut, sidebarCount: null, sidebarOverview: DEFAULT_SIDEBAR_OVERVIEW }, [...DEVICE_BOARD_FIELDS, "titleLines", "sidebarCount", "sidebarOverview"]); }
+    try { await device.restore({ ...deviceBoardPreferences(DEFAULT_TASKS_SETTINGS.board), openShortcut, sidebarCount: null, sidebarOverview: DEFAULT_SIDEBAR_OVERVIEW }, [...DEVICE_BOARD_FIELDS, "subtasksMerged", "titleLines", "sidebarCount", "sidebarOverview"]); }
     catch (error) { setLocalError(error instanceof Error ? error.message : String(error)); return; }
     if (enabled === null) await reset();
     else if (shared.status === "ready" && revision !== null && !saving) {
@@ -124,7 +124,7 @@ export function useTasksForm(layout?: { compact?: boolean; platform?: string }) 
     if (settings.status !== "ready") return;
     setConflict(false);
     setLocalError(null);
-    try { await device.restore({ ...deviceBoardPreferences(DEFAULT_TASKS_SETTINGS.board, device.values?.sidebarCount ?? null), titleLines: device.titleLines, openShortcut }, DEVICE_BOARD_FIELDS); }
+    try { await device.restore({ ...deviceBoardPreferences(DEFAULT_TASKS_SETTINGS.board, device.values?.sidebarCount ?? null), titleLines: device.titleLines, openShortcut }, [...DEVICE_BOARD_FIELDS, "subtasksMerged"]); }
     catch (error) { setLocalError(error instanceof Error ? error.message : String(error)); return; }
     await commit({ ...settings.values, board: DEFAULT_TASKS_SETTINGS.board });
   }, [commit, device.restore, device.titleLines, device.values?.sidebarCount, openShortcut, settings]);

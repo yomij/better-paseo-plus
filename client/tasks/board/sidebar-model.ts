@@ -130,8 +130,8 @@ export type SelectionAction =
    * `subagentParentId`: `string` for a provider subagent, `null` for a real agent.
    */
   | { type: "click"; id: string; host?: string | null; parent?: string; subagentParentId?: string | null }
-  /** A parent or subtask link in the sidebar: shown, the current one kept to go back to. It runs on the host of the card it was pressed on (always a real Paseo agent). */
-  | { type: "jump"; id: string }
+  /** A parent or subtask link in the sidebar: shown, the current one kept to go back to. */
+  | { type: "jump"; id: string; subagentParentId?: string | null }
   | { type: "tab"; tab: DetailTab }
   | { type: "back" }
   | { type: "clear" };
@@ -157,9 +157,10 @@ export function selectionReducer(state: SidebarSelection, action: SelectionActio
         subParent,
       );
     }
-    case "jump":
-      if (state.id === action.id && !state.subagentParentId) return state;
-      return withHost(
+    case "jump": {
+      const subParent = action.subagentParentId;
+      if (state.id === action.id && (state.subagentParentId ?? null) === (subParent ?? null)) return state;
+      return withSelectionIdentity(
         {
           id: action.id,
           tab: "messages",
@@ -168,7 +169,9 @@ export function selectionReducer(state: SidebarSelection, action: SelectionActio
             : state.back,
         },
         state.host,
+        subParent,
       );
+    }
     case "tab":
       return state.tab === action.tab ? state : { ...state, tab: action.tab };
     case "back": {

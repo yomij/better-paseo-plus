@@ -4,6 +4,7 @@ import { cardStart, cardTimer, formatEnded } from "./card-time";
 import { contextRatio, formatDuration } from "./format";
 import { cardStrings } from "./strings";
 import { subagentFacts } from "../subagent-type";
+import { sortSubtaskTree } from "../../plus/subtask-merge";
 
 /** What the details cards (`detail-cards.tsx`) show, as pure functions for the tests. */
 
@@ -142,34 +143,14 @@ export function branchHint(git: TaskCard["location"]["git"]): { sync: { ahead: n
 /** A subtasks section this wide or narrower drops the running count, the start times and the low context shares. */
 export const NARROW_SUBTASKS = 340;
 
-/** What needs a person first: input, then a failure, then the work still running, then what is left to read. */
-const SUBTASK_RANK: Readonly<Record<StatusKind, number>> = { needs_input: 0, failed: 1, running: 2, unread: 3, done: 4, archived: 5 };
-
-/** When a running child's turn started; one without a start sorts as the newest. */
-function runStart(child: TaskChild): number {
-  const at = child.timing?.turnStartedAt ? Date.parse(child.timing.turnStartedAt) : Number.NaN;
-  return Number.isNaN(at) ? Number.POSITIVE_INFINITY : at;
-}
-
 /**
  * The rows in the order they are read: by status, the running ones longest
  * first (earliest start), every other group in its given order. No row moves
  * on a tick: a running pair keeps its order as both timers grow.
+ * 归并树形列表（含 `depth > 0`）保留父子相邻的 DFS 树序。
  */
 export function sortSubtasks(children: readonly TaskChild[]): TaskChild[] {
-  return children
-    .map((child, index) => ({ child, index }))
-    .sort((left, right) => {
-      const rank = SUBTASK_RANK[left.child.status] - SUBTASK_RANK[right.child.status];
-      if (rank !== 0) return rank;
-      if (left.child.status === "running") {
-        const a = runStart(left.child);
-        const b = runStart(right.child);
-        if (a !== b) return a < b ? -1 : 1;
-      }
-      return left.index - right.index;
-    })
-    .map((entry) => entry.child);
+  return sortSubtaskTree(children);
 }
 
 /** A finished child, read or not: the green unread dot is "to review", not still at work. */

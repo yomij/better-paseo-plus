@@ -35,6 +35,7 @@ import { matchesTaskSearch } from "./search";
 import { setRouteOwner } from "./route-owner";
 export { ownerApi } from "./route-owner";
 import { LANE_ORDER, hostKeyOf, inHostScope, isHistoryLane, remoteCard, searchMessageKey, settledAt, taskKey, type BoardCounts, type BoardFilters, type LaneId, type LaneModel, type StatusKind, type TaskCard, type TaskChild, type TaskHost, type TaskLabel, type TaskTiming, type TaskUsage } from "../model";
+import { collectMergedQuestions, mergeSubtasksInLanes } from "../../plus/subtask-merge";
 
 export interface WorkspaceOption {
   id: string;
@@ -6689,7 +6690,11 @@ export function summarizeCountLanes(
   baselineLanes: Record<LaneId, LaneModel> = lanes,
 ): { counts: SidebarCounts; questions: TaskCard[] } {
   const shown = scope ? filterLanes(lanes, scope.filters, scope.firstMessage && scope.filters.query.trim() ? firstMessagesOf(lanes, scope.firstMessage) : undefined, scope.home) : lanes;
-  const questions = shown.needs_input.cards.filter((card) => card.permission?.kind === "question" || card.permission?.kind === "other").sort(laneCompare("needs_input"));
+  // 归并模式下待回答问题可能来自挂在父卡片下的子代理，统一收集并按待输入顺序排列。
+  const questions = (scope?.filters.hideSubtasks
+    ? collectMergedQuestions(lanes, shown.needs_input.cards)
+    : shown.needs_input.cards.filter((card) => card.permission?.kind === "question" || card.permission?.kind === "other")
+  ).sort(laneCompare("needs_input"));
   const needsInput = shown.needs_input.cards.length;
   const running = shown.running.cards.length;
   const review = shown.review.cards.length;
@@ -6736,11 +6741,6 @@ function firstMessagesOf(lanes: Record<LaneId, LaneModel>, read: (card: TaskCard
  */
 export function filterLanes(lanes: Record<LaneId, LaneModel>, filters: BoardFilters, firstMessages?: ReadonlyMap<string, string>, home?: string): Record<LaneId, LaneModel> {
   const query = filters.query.trim().toLowerCase();
-  const cardSlotKey = (card: TaskCard) => `${card.subagent ? "sub:" : ""}${taskKey(card)}`;
-  const parentSlotKey = (card: TaskCard, parentId: string) => {
-    const host = hostKeyOf(card);
-    return host === null ? parentId : `${host}\u0000${parentId}`;
-  };
   let mapHasScopedSubKeys: boolean | undefined;
   let collidingTaskKeys: Set<string> | undefined;
   const firstMessageFor = (card: TaskCard) => {
@@ -6790,75 +6790,11 @@ export function filterLanes(lanes: Record<LaneId, LaneModel>, filters: BoardFilt
       (filters.providers.length === 0 || filters.providers.includes(card.provider)) &&
       (filterLabelKeys === null || card.labels.some((label) => filterLabelKeys.has(labelKey(label.name))));
   };
-  // Key real agent cards by `taskKey(card)` (a provider subagent cannot be a parent, so it never shadows a real parent agent).
-  const byHostAndId = new Map<string, TaskCard>();
+  // 归并模式：将 Paseo 子代理与 Provider 内置子代理统一归并到最顶层有效父节点并按最紧急状态冒泡。
   if (filters.hideSubtasks) {
-    for (const id of LANE_ORDER) {
-      for (const card of lanes[id].cards) {
-        if (!card.subagent) byHostAndId.set(taskKey(card), card);
-      }
-    }
+    return mergeSubtasksInLanes(lanes, filters, matches, laneCompare);
   }
-  const hasChild = (parent: TaskCard, id: string) => parent.children.some((child) => child.id === id);
-  // A card's parent on the board: on its own host (an id is unique per daemon only).
-  const parentOnBoard = (card: TaskCard, parentId: string) => byHostAndId.get(parentSlotKey(card, parentId));
-  // Whether the card has a place of its own, before history folds into it.
-  const shown = (card: TaskCard) => {
-    if (!matches(card)) return false;
-    // A detached card's former parent is history: it is a task of its own.
-    if (!filters.hideSubtasks || card.parent === null || card.parent.detached) return true;
-    if (card.status !== "running" && card.status !== "needs_input" && card.status !== "failed") return false;
-    // A parent left on the board shows it as a row, or its own parent does.
-    const parent = parentOnBoard(card, card.parent.id);
-    if (!parent || !matches(parent) || !hasChild(parent, card.id)) return true;
-    return card.status === "running" ? false : parent.lane !== card.lane;
-  };
-  // Historical links are used only for display when both cards are archived,
-  // and only onto a parent card that is itself on the board: one folded into
-  // its own parent's row would hide the child with it.
-  const historicalRows = new Map<string, TaskChild[]>();
-  const foldedHistory = new Set<string>();
-  // Archived cards with a detached link, and how many of them name each card as parent.
-  const linked = new Map<string, TaskCard>();
-  const undecided = new Map<string, number>();
-  if (filters.hideSubtasks) for (const card of lanes.archived.cards) {
-    if (!card.parent?.detached || card.subagent) continue;
-    const key = taskKey(card);
-    const parentKey = parentSlotKey(card, card.parent.id);
-    linked.set(key, card);
-    undecided.set(parentKey, (undecided.get(parentKey) ?? 0) + 1);
-  }
-  // From the leaves up, without recursion: a card is decided once all its
-  // history is, and one that matching history folds into keeps its own place.
-  // Cards on a cycle of links, filtered or not, are never decided and fold nowhere.
-  const hosts = new Set<string>();
-  const queue = [...linked.entries()].filter(([key]) => !undecided.has(key)).map(([, card]) => card);
-  for (let index = 0; index < queue.length; index++) {
-    const card = queue[index]!;
-    const key = taskKey(card);
-    const parentId = card.parent!.id;
-    const parentKey = parentSlotKey(card, parentId);
-    const parent = parentOnBoard(card, parentId);
-    if (matches(card) && !hosts.has(key) && card.children.length === 0 && parent?.lane === "archived" && shown(parent)) {
-      foldedHistory.add(cardSlotKey(card));
-      hosts.add(parentKey);
-      if (!hasChild(parent, card.id)) {
-        const rows = historicalRows.get(parentKey) ?? [];
-        rows.push({ id: card.id, title: card.title, status: card.status, provider: card.provider, modelLabel: card.modelLabel, thinkingLabel: card.thinkingLabel, modeLabel: card.modeLabel, context: card.context, lane: card.lane, timing: card.timing });
-        historicalRows.set(parentKey, rows);
-      }
-    }
-    const left = (undecided.get(parentKey) ?? 1) - 1;
-    undecided.set(parentKey, left);
-    const next = linked.get(parentKey);
-    if (left === 0 && next) queue.push(next);
-  }
-  const keep = (card: TaskCard) => !foldedHistory.has(cardSlotKey(card)) && shown(card);
   const out = {} as Record<LaneId, LaneModel>;
-  for (const id of LANE_ORDER) out[id] = { ...lanes[id], cards: lanes[id].cards.filter(keep).map((card) => {
-    if (card.subagent) return card;
-    const rows = historicalRows.get(taskKey(card));
-    return rows ? { ...card, children: [...card.children, ...rows].sort((left, right) => compareText(left.title, right.title)) } : card;
-  }) };
+  for (const id of LANE_ORDER) out[id] = { ...lanes[id], cards: lanes[id].cards.filter(matches) };
   return out;
 }

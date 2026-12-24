@@ -20,6 +20,7 @@ import { SubagentLabel } from "./subagent-label";
 import { ContextRing } from "./context-ring";
 import { useTime, type TimeSource } from "./clock";
 import { titlePrefix } from "./details-format";
+import { highlightText } from "./search-highlight";
 import { contextRatio, formatThinkingLevel } from "./format";
 import { modeIcon, THINKING_ICON } from "./mode-icons";
 import { cardStrings } from "./strings";
@@ -53,9 +54,13 @@ export interface SubtaskRowProps extends TimeSource {
   onContextMenu?(point: { x: number; y: number }): void;
   titleUpdates?: TitleUpdateControl;
   unifiedUndo?: boolean;
+  /** 搜索关键词（非空时高亮子任务标题命中片段）。 */
+  searchQuery?: string;
 }
 
 const META_GAP = 2;
+const MAX_TREE_DEPTH = 3;
+const TREE_INDENT_STEP = 14;
 const rowPadding = (touch: boolean) => touch ? 10 : 7;
 const rowTarget = (touch: boolean, scale: number) => taskControlHeight(touch ? 44 : 32, scale);
 
@@ -100,6 +105,8 @@ export function SubtaskRow(props: SubtaskRowProps) {
     if (titleUpdate.state === "done" && shownTitle === titleUpdate.title) subtaskTitleUpdates?.showUndo(child.id);
   }, [titleUpdate, shownTitle, child.id, subtaskTitleUpdates]);
   const { prefix: tag, rest } = titlePrefix(shownTitle);
+  const treeDepth = Math.min(MAX_TREE_DEPTH, Math.max(0, child.depth ?? 0));
+  const query = props.searchQuery ?? "";
   return (
     <Pressable
       {...(web ? { role: "group" as const } : { accessibilityRole: "button" as const })}
@@ -127,6 +134,38 @@ export function SubtaskRow(props: SubtaskRowProps) {
         backgroundColor: fill,
       }}
     >
+      {treeDepth > 0 ? (
+        <View
+          pointerEvents="none"
+          testID={`${prefix}-indent-${child.id}`}
+          style={{
+            width: treeDepth * TREE_INDENT_STEP,
+            alignSelf: "stretch",
+            flexShrink: 0,
+            marginRight: -8,
+            flexDirection: "row",
+          }}
+        >
+          {Array.from({ length: treeDepth }, (_, level) => (
+            <View
+              key={level}
+              style={{
+                width: TREE_INDENT_STEP,
+                alignSelf: "stretch",
+                alignItems: "center",
+              }}
+            >
+              <View
+                style={{
+                  width: 1,
+                  flex: 1,
+                  backgroundColor: withAlpha(tokens.foregroundMuted, level === treeDepth - 1 ? 0.3 : 0.16),
+                }}
+              />
+            </View>
+          ))}
+        </View>
+      ) : null}
       <View style={{ width: 18, height: line, flexShrink: 0, alignItems: "center", justifyContent: "center" }} testID={`${prefix}-status-${child.id}`} {...hintProps(props.statusHint)}>
         <ChildMark child={child} tokens={tokens} theme={props.theme} backdrop={fill} animated={props.animated} />
       </View>
@@ -135,7 +174,7 @@ export function SubtaskRow(props: SubtaskRowProps) {
         {child.kind === "provider" ? <SubagentLabel language={props.language} tokens={tokens} testID={`${prefix}-session-label-${child.id}`} /> : null}
         {updatingTitle ? <View style={{ flex: 1, minWidth: 0 }} testID={`${prefix}-title-${child.id}`}><TitleLoading title={shownTitle} titleLines={1} mutedColor={tokens.foregroundMuted} highlightColor={tokens.isDark ? tokens.foreground : mix(fill, tokens.foregroundMuted, 0.45)} animated={props.animated} accessibilityLabel={cardStrings(props.language).autoTitlePending} style={{ fontSize: F.sm, lineHeight: HOST_LINE.smRead }} /></View> : <Text numberOfLines={1} ellipsizeMode="tail" style={{ flex: 1, minWidth: 0, fontSize: F.sm, lineHeight: HOST_LINE.smRead, color: props.muted ? tokens.foregroundMuted : tokens.foreground }} testID={`${prefix}-title-${child.id}`}>
           {tag ? <Text style={{ color: tokens.foregroundMuted, fontVariant: ["tabular-nums"] }}>{`${tag} `}</Text> : null}
-          {rest}
+          {query ? highlightText(rest, query, tokens.isDark) : rest}
         </Text>}
         </View>
         <SubtaskMetadata child={child} tokens={tokens} language={props.language} now={props.now} clock={props.clock} testIDPrefix={prefix} />

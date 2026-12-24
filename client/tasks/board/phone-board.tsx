@@ -80,7 +80,7 @@ const SHEET_BODY = { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 16, gap
 const SHEET_FILTER_BODY = { ...SHEET_BODY, flex: 1, minHeight: 0 } as const;
 
 type Sheet = { kind: "filters"; focus?: "sort" } | { kind: "details"; selection: SidebarSelection; scrollBack: DetailScrollOffsets[]; initialScroll?: DetailScrollOffsets } | null;
-type DetailNavigation = Exclude<SelectionAction, { type: "jump" }> | { type: "jump"; id: string; offsets: DetailScrollOffsets };
+type DetailNavigation = Exclude<SelectionAction, { type: "jump" }> | { type: "jump"; id: string; subagentParentId?: string | null; offsets: DetailScrollOffsets };
 
 type ScreenSafeAreaProps = PluginScreenProps & { readonly safeAreaInsets?: { readonly bottom: number } };
 
@@ -813,7 +813,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           submitQuestions={board.submitQuestions}
           permissionButtons={board.buttonsFor(card)}
           onPermission={onPermission}
-          onJumpWithScroll={(id, offsets) => props.navigate({ type: "jump", id, offsets })}
+          onJumpWithScroll={(id, offsets, subagentParentId) => props.navigate({ type: "jump", id, subagentParentId, offsets })}
           titleUpdates={local && !card.subagent ? board.callbacks.titleUpdates : undefined}
           todo={todo}
           firstPrompt={firstPrompt}

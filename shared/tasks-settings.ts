@@ -163,7 +163,7 @@ export const tasksSettingsSchema = z.object({
   board: z
     .object({
       doneWindow: z.enum(DONE_WINDOWS).catch("7d"),
-      hideSubtasks: flag(false),
+      hideSubtasks: flag(true),
       laneWidth: z.enum(LANE_WIDTHS).catch("default"),
       /**
        * An archived lane after done: archived tasks, and those of archived
@@ -179,7 +179,7 @@ export const tasksSettingsSchema = z.object({
        */
       showEmptyGroups: flag(true),
     })
-    .catch({ doneWindow: "7d", hideSubtasks: false, laneWidth: "default", showArchived: true, showEmptyGroups: true }),
+    .catch({ doneWindow: "7d", hideSubtasks: true, laneWidth: "default", showArchived: true, showEmptyGroups: true }),
   sidebar: z.object({ count: z.enum(SIDEBAR_COUNTS).catch("all") }).catch({ count: "all" }),
 });
 

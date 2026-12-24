@@ -72,6 +72,7 @@ import { useErrorDismissal } from "../data/error-dismissals";
 import type { SearchPrompt } from "../data/search-first-prompts";
 import { searchBreadcrumb, searchBranch, searchLabels, searchSnippet, taskSearchHits } from "../data/search-hits";
 import { highlightText, SearchHitSummary, useSearchClip } from "./search-highlight";
+import { UrgentSubtaskDetail, UrgentSubtasksBlock } from "../../plus/merged-subtasks";
 
 export interface CardCallbacks {
   titleUpdates?: TitleUpdateControl;
@@ -145,6 +146,12 @@ export interface TaskCardViewProps extends CardCallbacks {
   onSubtasksExpandedChange?(key: string, expanded: boolean): void;
   /** The permission buttons for `card.permission` (from `permissionButtons`). */
   permissionButtons: PermissionButton[];
+  /** 归并模式下解析子项对应的真实卡片（用于异常子项就地审批与标已读）。 */
+  resolveChildCard?(child: TaskChild): TaskCard | undefined;
+  /** 归并模式下为子代理生成权限按钮（复用看板缓存）。 */
+  buttonsFor?(card: TaskCard): PermissionButton[];
+  /** 归并模式下判断某失败子代理是否正在标为已读。 */
+  isChildReadPending?(card: TaskCard): boolean;
   stopPhase: StopPhase;
   /** A mark read is on its way: the button waits, disabled. */
   readPending?: boolean;
@@ -847,7 +854,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // and an unknown request's "Answer" opens the tab.
   const requestSection = layout.permission;
   const questionSection = requestSection && card.permission?.kind === "question";
-  const footStop = canStop && (TOUCH || requestSection || card.lane !== "needs_input");
+  const footStop = canStop && (TOUCH || requestSection || card.lane !== "needs_input" || card.bubbledFromChild === true);
   const showStop = footStop && !compact && (TOUCH || requestSection || hovered || props.stopPhase !== "idle" || menuOpen);
   // Mark read takes Stop's place: a card is never both (Stop needs a running
   // or waiting agent, Mark read one in review).
@@ -1779,33 +1786,81 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
     layout.subtasks ? (
       <SubtaskPanel expanded={expanded} animated={props.animated} rightBleed={rowHeight ? rightBleed : undefined}>
         <CardListSection testID="task-card-subtasks" scrollTestID="task-card-subtasks-scroll" rowHeight={rowHeight} rightBleed={rightBleed} count={card.children.length} background={background} style={[block, { paddingTop: m.rowGap - 4 }, topRule(failed ? look.failedBorder : sectionBorder)]}>
-          {card.children.map((child) => (
-            <SubtaskRow
-              key={`${child.kind ?? "agent"}:${child.id}`}
-              child={child}
-              titleUpdates={child.kind === "provider" ? undefined : props.titleUpdates}
-              theme={theme}
-              tokens={tokens}
-              touch={compact || TOUCH}
-              minHeight={rowHeight}
-              muted={mixedChildren && child.status === "done"}
-              openLabel={child.kind === "provider" ? strings.openParentTab : strings.openInWorkspace}
-              accessibilityLabel={`${child.title} ${strings.status[child.status]}`}
-              statusHint={hint(`child-${child.id}`, () =>
-                lines(pair(strings.hint.status, strings.status[child.status]), child.kind === "provider" && strings.subagent),
-              )}
-              openHint={child.kind === "provider" ? hint("child-parent-tab", () => lines(strings.openParentTab, strings.subagent)) : hint("child-open", () => strings.openInWorkspace)}
-              backdrop={background}
-              animated={props.animated}
-              language={language}
-              now={props.now}
-              clock={props.clock}
-              onPress={() => revealOnHost(child.id, card, props.onReveal, card.id, child.kind === "provider" ? card.id : undefined)}
-              onOpen={props.onOpen ? () => openOnHost(child.kind === "provider" ? card.id : child.id, card, props.onOpen) : undefined}
-            />
-          ))}
+          {card.children.map((child) => {
+            const directParentId = child.parentId ?? card.id;
+            const subagentParentId = child.kind === "provider" ? directParentId : null;
+            return (
+              <View key={`${child.kind ?? "agent"}:${directParentId}:${child.id}`}>
+                <SubtaskRow
+                  child={child}
+                  titleUpdates={child.kind === "provider" ? undefined : props.titleUpdates}
+                  theme={theme}
+                  tokens={tokens}
+                  touch={compact || TOUCH}
+                  minHeight={rowHeight}
+                  muted={mixedChildren && child.status === "done"}
+                  openLabel={child.kind === "provider" ? strings.openParentTab : strings.openInWorkspace}
+                  accessibilityLabel={`${child.title} ${strings.status[child.status]}`}
+                  statusHint={hint(`child-${child.id}`, () =>
+                    lines(pair(strings.hint.status, strings.status[child.status]), child.kind === "provider" && strings.subagent),
+                  )}
+                  openHint={child.kind === "provider" ? hint("child-parent-tab", () => lines(strings.openParentTab, strings.subagent)) : hint("child-open", () => strings.openInWorkspace)}
+                  backdrop={background}
+                  animated={props.animated}
+                  language={language}
+                  now={props.now}
+                  clock={props.clock}
+                  searchQuery={query}
+                  onPress={() => revealOnHost(child.id, card, props.onReveal, card.id, subagentParentId)}
+                  onOpen={props.onOpen ? () => openOnHost(child.kind === "provider" ? directParentId : child.id, card, props.onOpen) : undefined}
+                />
+                {child.status === "needs_input" || child.status === "failed" ? (
+                  <UrgentSubtaskDetail
+                    parentCard={card}
+                    child={child}
+                    tokens={tokens}
+                    theme={theme}
+                    language={language}
+                    compact={compact}
+                    now={props.now}
+                    resolveChildCard={props.resolveChildCard}
+                    buttonsFor={props.buttonsFor}
+                    isChildReadPending={props.isChildReadPending}
+                    onPermission={props.onPermission}
+                    onRead={props.onRead}
+                    onOpen={props.onOpen}
+                    onReveal={props.onReveal}
+                  />
+                ) : null}
+              </View>
+            );
+          })}
         </CardListSection>
       </SubtaskPanel>
+    ) : null;
+  const urgentSubtasks =
+    !expanded && card.children.length > 0 ? (
+      <UrgentSubtasksBlock
+        card={card}
+        tokens={tokens}
+        theme={theme}
+        language={language}
+        compact={compact}
+        background={background}
+        sectionBorder={failed ? look.failedBorder : sectionBorder}
+        rowGap={m.rowGap}
+        animated={props.animated}
+        now={props.now}
+        clock={props.clock}
+        searchQuery={query}
+        resolveChildCard={props.resolveChildCard}
+        buttonsFor={props.buttonsFor}
+        isChildReadPending={props.isChildReadPending}
+        onPermission={props.onPermission}
+        onRead={props.onRead}
+        onOpen={props.onOpen}
+        onReveal={props.onReveal}
+      />
     ) : null;
 
   // Phone action bar -------------------------------------------------------
@@ -1892,7 +1947,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // Below the title, in order. Each starts `m.rowGap` under the row above it,
   // except the search summary's 6 pt rule (`SearchHitSummary`).
   // A request's controls come before its section; any other card ends with them.
-  const tailList = [pillRow, footRow, controlRow, compactRequest ? actionBar : null, permissionBlock, failure, todoList, subtaskList, compactRequest ? null : actionBar, hiddenHitsRow];
+  const tailList = [pillRow, footRow, controlRow, compactRequest ? actionBar : null, permissionBlock, failure, todoList, urgentSubtasks, subtaskList, compactRequest ? null : actionBar, hiddenHitsRow];
   const firstTail = tailList.find((row) => row !== null);
   // A ticket with nothing below its title: an empty stub, one row gap tall,
   // takes the first row's place, so the notches, the rule and the tail's
@@ -1907,6 +1962,7 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
       {permissionBlock}
       {failure}
       {todoList}
+      {urgentSubtasks}
       {subtaskList}
       {compactRequest ? null : actionBar}
       {hiddenHitsRow}

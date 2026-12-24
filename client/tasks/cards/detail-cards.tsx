@@ -243,9 +243,9 @@ export interface TaskDetailCardsProps extends TimeSource {
   submitQuestions?(state: QuestionDialogState): Promise<void>;
   questionDialog?: QuestionDialogStore;
   /** A parent or subtask row: show that card. */
-  onJump?(agentId: string): void;
+  onJump?(agentId: string, subagentParentId?: string | null): void;
   /** A phone navigation captures both pages before the card unmounts. */
-  onJumpWithScroll?(agentId: string, offsets: DetailScrollOffsets): void;
+  onJumpWithScroll?(agentId: string, offsets: DetailScrollOffsets, subagentParentId?: string | null): void;
   onSubtaskMenu?(agentId: string, point: { x: number; y: number }, subagentParentId?: string | null): void;
   titleUpdates?: TitleUpdateControl;
   /** The real session whose settings and model translate this card's messages. */
@@ -456,7 +456,7 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
       closed={searchChoices.closed(section, sectionClosed(choices, section, closed.includes(section)))}
       onToggleSection={(closed) => searchChoices.toggle(section, closed)}
       {...props}
-      onJump={props.onJumpWithScroll ? (id) => props.onJumpWithScroll?.(id, { info: tabOffsets.current.info, messages: tabOffsets.current.messages }) : props.onJump}
+      onJump={props.onJumpWithScroll ? (id, subagentParentId) => props.onJumpWithScroll?.(id, { info: tabOffsets.current.info, messages: tabOffsets.current.messages }, subagentParentId) : props.onJump}
       m={m}
       tokens={tokens}
       now={now}
@@ -2014,9 +2014,12 @@ function Subtasks(props: Inner) {
   const mixed = card.children.some((child) => !subtaskFinished(child));
   const time = props.time;
   const touch = m.touch;
-  const row = (child: TaskChild) => (
+  const row = (child: TaskChild) => {
+    const directParentId = child.parentId ?? card.id;
+    const subagentParentId = child.kind === "provider" ? directParentId : null;
+    return (
         <SubtaskRow
-          key={`${child.kind ?? "agent"}:${child.id}`}
+          key={`${child.kind ?? "agent"}:${directParentId}:${child.id}`}
           tokens={tokens}
           theme={props.theme}
           language={props.language}
@@ -2030,14 +2033,15 @@ function Subtasks(props: Inner) {
           {...time}
           accessibilityLabel={`${child.title} ${cardText.status[child.status]}`}
           openLabel={child.kind === "provider" ? cardText.openParentTab : props.strings.openTab}
-          pressTip={child.kind === "provider" ? cardText.openParentTab : words.locate}
+          pressTip={words.locate}
           openTip={child.kind === "provider" ? cardText.openParentTab : props.strings.openTab}
           onPress={subtaskPress(props, child)}
-          onContextMenu={props.onSubtaskMenu ? (point) => props.onSubtaskMenu?.(child.id, point, child.kind === "provider" ? card.id : null) : undefined}
-          onLongPress={touch && props.onOpen ? () => openOnHost(child.kind === "provider" ? card.id : child.id, card, props.onOpen) : undefined}
-          onOpen={props.onOpen ? () => openOnHost(child.kind === "provider" ? card.id : child.id, card, props.onOpen) : undefined}
+          onContextMenu={props.onSubtaskMenu ? (point) => props.onSubtaskMenu?.(child.id, point, subagentParentId) : undefined}
+          onLongPress={touch && props.onOpen ? () => openOnHost(child.kind === "provider" ? directParentId : child.id, card, props.onOpen) : undefined}
+          onOpen={props.onOpen ? () => openOnHost(child.kind === "provider" ? directParentId : child.id, card, props.onOpen) : undefined}
         />
-  );
+    );
+  };
   return (
     <View style={{ marginRight: props.gutter }}>
       {sorted.slice(0, SUBTASK_ROWS).map(row)}
@@ -2056,10 +2060,14 @@ function Subtasks(props: Inner) {
   );
 }
 
-/** A Paseo child jumps to its card; a provider subagent has none, so it opens the parent's tab. */
+/** 优先在详情侧栏/抽屉内跳转到对应子代理详情（Paseo 与 Provider 统一体验）；无跳转能力时退回打开父标签页。 */
 function subtaskPress(props: Inner, child: TaskChild): (() => void) | undefined {
-  if (child.kind === "provider") return props.onOpen ? () => openOnHost(props.card.id, props.card, props.onOpen) : undefined;
-  return props.onJump ? () => props.onJump?.(child.id) : undefined;
+  const directParentId = child.parentId ?? props.card.id;
+  if (props.onJump) {
+    return () => props.onJump?.(child.id, child.kind === "provider" ? directParentId : null);
+  }
+  if (child.kind === "provider") return props.onOpen ? () => openOnHost(directParentId, props.card, props.onOpen) : undefined;
+  return undefined;
 }
 
 /** "Show all 14" and what the hidden rows are, or "Show fewer"; the chevron in the rows' status column. */

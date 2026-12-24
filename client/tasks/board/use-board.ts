@@ -773,32 +773,40 @@ export function useBoard(
   const subagentCardsRef = useRef(subagentCards);
   subagentCardsRef.current = subagentCards;
 
-  // Details use the same displayed rows as an archived parent on the board.
-  const historicalParents = useMemo(() => {
-    const out = new Map<string, TaskCard>();
-    for (const card of filtered.archived.cards) {
-      const original = tasks.byId.get(card.id);
-      if (original && card.children.length > original.children.length) out.set(card.id, card);
+  // 归并模式下同步看板父卡片展平后的子树与冒泡状态，保证详情侧栏与看板卡片显示一致。
+  const mergedParents = useMemo(() => {
+    const byKey = new Map<string, TaskCard>();
+    const byId = new Map<string, TaskCard>();
+    for (const id of LANE_ORDER) {
+      for (const card of filtered[id].cards) {
+        if (card.subagent) continue;
+        const original = cardOnHost(tasks, card.id, hostKeyOf(card)) ?? tasks.byId.get(card.id);
+        if (original && card !== original) {
+          byKey.set(taskKey(card), card);
+          if (hostKeyOf(card) === null || !byId.has(card.id)) byId.set(card.id, card);
+        }
+      }
     }
-    return out;
-  }, [filtered.archived.cards, tasks.byId]);
-  const historicalParentsRef = useRef(historicalParents);
-  historicalParentsRef.current = historicalParents;
+    return { byKey, byId };
+  }, [filtered, tasks]);
+  const mergedParentsRef = useRef(mergedParents);
+  mergedParentsRef.current = mergedParents;
   // Committed-render card indexes (updated in `useInsertionEffect`), so async submissions (`submitQuestions`, etc.)
   // never observe uncommitted/dropped concurrent renders!
-  const committedCardsRef = useRef({ byId: tasks.byId, subagentCards, historicalParents });
+  const committedCardsRef = useRef({ byId: tasks.byId, subagentCards, mergedParents });
   useInsertionEffect(() => {
-    committedCardsRef.current = { byId: tasks.byId, subagentCards, historicalParents };
-  }, [tasks.byId, subagentCards, historicalParents]);
+    committedCardsRef.current = { byId: tasks.byId, subagentCards, mergedParents };
+  }, [tasks.byId, subagentCards, mergedParents]);
   // Stable, reading the refs, so a lane's memo does not draw it again for it.
-  const cardById = useCallback((id: string) => historicalParentsRef.current.get(id) ?? byIdRef.current.get(id) ?? subagentCardsRef.current.byId.get(id), []);
+  const cardById = useCallback((id: string) => mergedParentsRef.current.byId.get(id) ?? byIdRef.current.get(id) ?? subagentCardsRef.current.byId.get(id), []);
   const cardOn = useCallback((id: string, host: string | null, subagentParentId?: string | null) => {
     const on = (card: TaskCard | undefined) => (card && hostKeyOf(card) === host ? card : undefined);
     if (subagentParentId != null) {
       const baseKey = host === null ? id : `${host}\u0000${id}`;
       return subagentCardsRef.current.byExact.get(`${baseKey}\u0000sub\u0000${subagentParentId}`);
     }
-    const realCard = on(historicalParentsRef.current.get(id)) ?? on(byIdRef.current.get(id)) ?? cardOnHost(latest.current.tasks, id, host);
+    const mergedKey = host === null ? id : `${host}\u0000${id}`;
+    const realCard = on(mergedParentsRef.current.byKey.get(mergedKey)) ?? on(byIdRef.current.get(id)) ?? cardOnHost(latest.current.tasks, id, host);
     if (subagentParentId === null) return realCard;
     // Only fall back to a bare-id subagent lookup when `subagentParentId` was omitted AND unambiguous on this host.
     if (subagentCardsRef.current.ambiguousIds.has(id)) return realCard;
@@ -812,7 +820,8 @@ export function useBoard(
       const baseKey = host === null ? id : `${host}\u0000${id}`;
       return cardsSnap.subagentCards.byExact.get(`${baseKey}\u0000sub\u0000${subagentParentId}`);
     }
-    return on(cardsSnap.historicalParents.get(id)) ?? on(cardsSnap.byId.get(id)) ?? cardOnHost(snap.availability.tasks, id, host);
+    const mergedKey = host === null ? id : `${host}\u0000${id}`;
+    return on(cardsSnap.mergedParents.byKey.get(mergedKey)) ?? on(cardsSnap.byId.get(id)) ?? cardOnHost(snap.availability.tasks, id, host);
   }, []);
   const toastMessage = useCallback((message: string) => latest.current.toast.show(message), []);
   // Every open comes from a card, and names its host (`via`): none is the
@@ -1199,7 +1208,9 @@ export function hiddenSubtaskCount(all: Record<LaneId, LaneModel>, shown: Record
   // Filter across the complete `all` lanes so taskKey collision checks see done/archived real tasks too,
   // then aggregate only across `PENDING_LANES`.
   const withSubtasks = filterLanes(all, { ...filters, hideSubtasks: false }, firstMessages, home);
-  return PENDING_LANES.reduce((sum, id) => sum + Math.max(0, withSubtasks[id].cards.length - shown[id].cards.length), 0);
+  const flatPending = PENDING_LANES.reduce((sum, id) => sum + withSubtasks[id].cards.length, 0);
+  const shownPending = PENDING_LANES.reduce((sum, id) => sum + shown[id].cards.length, 0);
+  return Math.max(0, flatPending - shownPending);
 }
 
 function keepSameCounts(last: Record<LaneId, number> | null, next: Record<LaneId, number>): Record<LaneId, number> {
