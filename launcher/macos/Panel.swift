@@ -77,7 +77,8 @@ import AppKit
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView(frame: frame)
-            glass.style = .regular
+            // 使用通透度更高的 .clear 液态玻璃材质，由网页层补极轻的阅读托底，保留清晰透景感。
+            glass.style = .clear
             glass.cornerRadius = 22
             content.frame = glass.bounds
             content.autoresizingMask = [.width, .height]
