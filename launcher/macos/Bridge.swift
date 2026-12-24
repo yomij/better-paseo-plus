@@ -58,10 +58,28 @@ private enum LocalBridge {
         queue.maxConcurrentOperationCount = 3
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
+        let surface: String
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            surface = "liquid-glass"
+        } else {
+            surface = "vibrancy"
+        }
+        #else
+        surface = "vibrancy"
+        #endif
+        config.userContentController.addUserScript(WKUserScript(
+            source: "document.documentElement.dataset.surface = '\(surface)';",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         web.navigationDelegate = self
         web.allowsLinkPreview = false
+        // 允许底层原生毛玻璃视图（macOS 26 NSGlassEffectView / macOS 13+ NSVisualEffectView）透出。
+        web.setValue(false, forKey: "drawsBackground")
+        web.underPageBackgroundColor = .clear
         config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "paseo")
     }
 

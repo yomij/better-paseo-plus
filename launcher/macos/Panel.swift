@@ -32,6 +32,9 @@ import AppKit
 }
 
 @MainActor final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private static let panelWidth: CGFloat = 656
+    private static let panelHeight: CGFloat = 304
+
     private let panel: ComposerPanel
     private let content: NSView
     private let onShow: () -> Void
@@ -47,8 +50,9 @@ import AppKit
         self.content = content
         self.onShow = onShow
         self.onHide = onHide
+        let rect = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight)
         self.panel = ComposerPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 670, height: 320),
+            contentRect: rect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
@@ -64,10 +68,44 @@ import AppKit
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        content.wantsLayer = true
-        content.layer?.cornerRadius = 18
-        content.layer?.masksToBounds = true
-        panel.contentView = content
+        panel.contentView = Self.makeGlassHost(around: content, frame: rect)
+    }
+
+    /// 按系统版本挂载 Apple 原生毛玻璃容器：macOS 26+ 使用 Liquid Glass（NSGlassEffectView），
+    /// 旧版 macOS 13+ 回退到原生 NSVisualEffectView 磨砂材质。
+    private static func makeGlassHost(around content: NSView, frame: NSRect) -> NSView {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: frame)
+            glass.style = .regular
+            glass.cornerRadius = 22
+            content.frame = glass.bounds
+            content.autoresizingMask = [.width, .height]
+            content.wantsLayer = true
+            content.layer?.cornerRadius = 22
+            content.layer?.cornerCurve = .continuous
+            content.layer?.masksToBounds = true
+            glass.contentView = content
+            return glass
+        }
+        #endif
+        let vibrancy = NSVisualEffectView(frame: frame)
+        vibrancy.material = .hudWindow
+        vibrancy.blendingMode = .behindWindow
+        vibrancy.state = .active
+        vibrancy.wantsLayer = true
+        vibrancy.layer?.cornerRadius = 20
+        vibrancy.layer?.cornerCurve = .continuous
+        vibrancy.layer?.masksToBounds = true
+        content.translatesAutoresizingMaskIntoConstraints = false
+        vibrancy.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: vibrancy.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: vibrancy.trailingAnchor),
+            content.topAnchor.constraint(equalTo: vibrancy.topAnchor),
+            content.bottomAnchor.constraint(equalTo: vibrancy.bottomAnchor),
+        ])
+        return vibrancy
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -115,17 +153,27 @@ import AppKit
         gesture.reset()
         let cursor = NSEvent.mouseLocation
         if let frame = (NSScreen.screens.first { $0.frame.contains(cursor) } ?? NSScreen.main)?.visibleFrame {
-            let width = min(670, frame.width)
-            let height = min(320, frame.height)
+            let width = min(Self.panelWidth, frame.width - 32)
+            let height = min(Self.panelHeight, frame.height - 32)
             panel.setFrame(NSRect(
-                x: round(frame.midX - width / 2), y: round(frame.minY + (frame.height - height) * 0.64),
+                x: round(frame.midX - width / 2), y: round(frame.minY + (frame.height - height) * 0.66),
                 width: width, height: height
             ), display: true)
         }
         shown = true
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.alphaValue = animate ? 0 : 1
         panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
+        panel.invalidateShadow()
         panel.makeFirstResponder(content)
+        if animate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.12
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().alphaValue = 1
+            }
+        }
         onShow()
     }
 
@@ -134,6 +182,7 @@ import AppKit
         shown = false
         gesture.reset()
         panel.orderOut(nil)
+        panel.alphaValue = 1
         onHide()
     }
 

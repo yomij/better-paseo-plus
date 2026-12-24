@@ -9,32 +9,87 @@
   <script defer src="panel.js"></script>
 </head>
 <body>
-  <header>
-    <svg class="mark" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 1-8 8H5l-2 2v-9a8 8 0 0 1 8-8h2"/><path d="M19 2v6m-3-3h6M8 11h6m-6 4h3"/></svg>
-    <button id="workspace" class="picker" title="切换工作区">选择工作区</button>
-    <span class="slash">/</span>
-    <button id="thread" class="picker" title="选择新对话或接续已有对话">新对话</button>
-    <button id="close" aria-label="收起面板">esc</button>
-  </header>
-  <main>
-    <textarea id="prompt" aria-label="消息" spellcheck="false" autocorrect="off" autocomplete="off" placeholder="想让 Paseo 做什么？"></textarea>
-    <div id="images"></div>
-  </main>
-  <section id="settings">
-    <select id="provider" aria-label="服务商"></select>
-    <select id="model" aria-label="模型"></select>
-    <select id="thinking" aria-label="思考强度"></select>
-    <select id="mode" aria-label="权限模式"></select>
-  </section>
-  <section id="resume" hidden></section>
-  <footer>
-    <span id="status" role="status" aria-live="polite"></span>
-    <button id="retry" hidden>重试</button>
-    <button id="send" disabled>发送 ↵</button>
-  </footer>
+  <div class="shell">
+    <div id="continue-bar" class="continue-bar" hidden>
+      <svg class="ic ic-accent" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+      <span class="continue-tag">接续对话</span>
+      <span id="continue-title" class="continue-title"></span>
+      <button id="continue-clear" class="continue-clear" type="button" title="切回新建对话"><svg class="ic-xs" aria-hidden="true" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>改建新对话</button>
+    </div>
+
+    <main class="composer">
+      <div id="images" class="images"></div>
+      <textarea id="prompt" aria-label="消息" spellcheck="false" autocorrect="off" autocomplete="off" placeholder="想让 Paseo 做什么？支持 @文件、/命令 或粘贴图片…"></textarea>
+
+      <div class="toolbar">
+        <section id="settings" class="settings">
+          <div class="pill-select" data-for="provider" title="切换服务商">
+            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>
+            <span class="pill-label" data-label="provider"></span>
+            <svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <select id="provider" aria-label="服务商"></select>
+          </div>
+          <div class="pill-select pill-model" data-for="model" title="切换模型">
+            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>
+            <span class="pill-label" data-label="model"></span>
+            <svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <select id="model" aria-label="模型"></select>
+          </div>
+          <div class="pill-select" data-for="thinking" title="思考强度">
+            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M12 5v13"/></svg>
+            <span class="pill-label" data-label="thinking"></span>
+            <svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <select id="thinking" aria-label="思考强度"></select>
+          </div>
+          <div class="pill-select" data-for="mode" title="权限模式">
+            <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>
+            <span class="pill-label" data-label="mode"></span>
+            <svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <select id="mode" aria-label="权限模式"></select>
+          </div>
+        </section>
+
+        <section id="resume" class="resume" hidden></section>
+
+        <button id="send" class="send-btn" type="button" disabled><span id="send-label">发送</span><svg class="send-ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 10 4 15l5 5"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg></button>
+      </div>
+    </main>
+
+    <div id="notice" class="notice" hidden>
+      <span class="notice-dot" aria-hidden="true"></span>
+      <span id="status" role="status" aria-live="polite"></span>
+      <button id="retry" class="retry-btn" type="button" hidden>重试</button>
+    </div>
+
+    <footer class="tray">
+      <div class="tray-left">
+        <button id="workspace" class="picker" type="button" title="切换工作区"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span id="workspace-label" class="picker-label">选择工作区</span><svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        <span class="tray-sep" aria-hidden="true"></span>
+        <button id="thread" class="picker" type="button" title="选择新对话或接续已有对话"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span id="thread-label" class="picker-label">新对话</span><svg class="chev" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      </div>
+      <div class="tray-right">
+        <span class="hints" aria-hidden="true"><kbd>@</kbd>文件<span class="dot">·</span><kbd>/</kbd>命令<span class="dot">·</span><kbd>⇧↵</kbd>换行</span>
+        <button id="close" class="esc-btn" type="button" aria-label="收起面板">esc</button>
+      </div>
+    </footer>
+  </div>
+
   <aside id="chooser" hidden>
-    <input type="search" id="search" autocomplete="off" aria-label="搜索">
-    <div id="results"></div>
+    <div id="chooser-head" class="chooser-head">
+      <svg class="ic search-ic" aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input type="search" id="search" autocomplete="off" aria-label="搜索">
+      <button id="chooser-esc" class="esc-btn" type="button" tabindex="-1" aria-label="返回">esc</button>
+    </div>
+    <div id="suggest-head" class="suggest-head" hidden>
+      <span id="suggest-title"></span>
+      <span class="suggest-hint"><kbd>Tab</kbd> / <kbd>↵</kbd> 补全</span>
+    </div>
+    <div id="results" role="listbox"></div>
+    <div id="chooser-foot" class="chooser-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+      <span><kbd>↵</kbd> 确认</span>
+      <span><kbd>esc</kbd> 返回</span>
+    </div>
   </aside>
 </body>
 </html>

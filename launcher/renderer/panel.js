@@ -3,12 +3,36 @@ import { bindComposerImageEvents, readImageFiles } from "../../client/plus/compo
 
 const $ = (id) => document.getElementById(id);
 const input = $("prompt");
-const hint = "@ 引用文件   ·   / 命令   ·   粘贴或拖入图片   ·   ⇧↵ 换行";
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SELECT_IDS = ["provider", "model", "thinking", "mode"];
+
 let workspaces = [], recent = [], models = [], workspace, agent;
 let images = [], pendingImages = 0, sending = false, attempt, visible = false;
 let revision = 0, loading = false, ready = false, refreshing = false;
 let targetLost = false;
 let suggestionTimer, suggestionVersion = 0, menu, rows = [], selected = 0;
+
+function icon(paths, className = "row-ic") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", className);
+  for (const d of paths) {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+const ICONS = {
+  workspace: ["M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"],
+  newChat: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z", "M12 7v6", "M9 10h6"],
+  thread: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
+  file: ["M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z", "M14 2v4a2 2 0 0 0 2 2h4"],
+  command: ["M7 8l-4 4 4 4", "M11 16h6"],
+  check: ["M20 6 9 17l-5-5"],
+};
 
 async function rpc(request) {
   const reply = await window.webkit.messageHandlers.paseo.postMessage(request);
@@ -16,31 +40,67 @@ async function rpc(request) {
   return reply.value;
 }
 
-function status(text = hint, error = false, retry = false) {
+function status(text = "", error = false, retry = false) {
   $("status").textContent = text;
   $("status").title = text;
-  $("status").classList.toggle("error", error);
+  $("notice").hidden = !text;
+  $("notice").classList.toggle("error", error);
   $("retry").hidden = !retry;
+}
+
+function syncSelectWrappers() {
+  for (const id of SELECT_IDS) {
+    const select = $(id);
+    const wrapper = select.closest(".pill-select");
+    const label = wrapper?.querySelector(`[data-label="${id}"]`);
+    if (wrapper) {
+      wrapper.hidden = select.hidden;
+      wrapper.classList.toggle("disabled", select.disabled);
+    }
+    if (label) {
+      label.textContent = select.selectedOptions[0]?.textContent || "";
+    }
+  }
 }
 
 function sync() {
   document.body.dataset.ready = ready ? "yes" : "no";
   input.readOnly = sending;
   $("send").disabled = !ready || sending || pendingImages > 0 || !(input.value.trim() || images.length);
-  $("send").textContent = sending ? "发送中…" : "发送 ↵";
+  $("send-label").textContent = sending ? "发送中…" : "发送";
   $("workspace").disabled = sending || refreshing || !workspaces.length;
   $("thread").disabled = sending || refreshing || !workspace;
   $("provider").disabled = sending || refreshing || targetLost || !workspace;
   for (const id of ["model", "thinking", "mode"]) $(id).disabled = loading || sending || !ready;
   $("settings").hidden = Boolean(agent);
   $("resume").hidden = !agent;
-  $("workspace").textContent = workspace
+  $("continue-bar").hidden = !agent;
+  $("continue-clear").disabled = sending;
+
+  const workspaceText = workspace
     ? (workspace.name === workspace.project ? workspace.name : workspace.project + " · " + workspace.name)
     : "选择工作区";
-  $("workspace").title = $("workspace").textContent;
-  $("thread").textContent = agent?.title || "新对话";
+  $("workspace-label").textContent = workspaceText;
+  $("workspace").title = workspaceText;
+
+  const threadText = agent?.title || "新对话";
+  $("thread-label").textContent = threadText;
   $("thread").title = agent?.title || "选择已有对话";
-  if (agent) $("resume").textContent = agent.provider + "  ·  沿用原对话设置" + (agent.running ? "  ·  任务进行中，发送补充指令" : "");
+  $("thread").classList.toggle("is-active", Boolean(agent));
+
+  if (agent) {
+    $("continue-title").textContent = agent.title;
+    const dot = document.createElement("i");
+    dot.className = "resume-dot";
+    const summary = agent.provider + " · 沿用原对话设置" + (agent.running ? " · 任务进行中，发送补充指令" : "");
+    $("resume").classList.toggle("is-running", Boolean(agent.running));
+    $("resume").replaceChildren(dot, document.createTextNode(summary));
+    $("resume").title = summary;
+  } else {
+    $("resume").replaceChildren();
+    $("resume").classList.remove("is-running");
+  }
+  syncSelectWrappers();
 }
 
 function options(id, items, preferred, placeholder) {
@@ -48,12 +108,14 @@ function options(id, items, preferred, placeholder) {
   if (placeholder) choices.unshift(new Option(placeholder, ""));
   $(id).replaceChildren(...choices);
   if (items.some((m) => m.id === preferred)) $(id).value = preferred;
+  syncSelectWrappers();
 }
 
 function updateThinking(preferred) {
   const choices = models.find((m) => m.id === $("model").value)?.thinkingOptions || [];
   options("thinking", choices, preferred, "默认思考");
   $("thinking").hidden = !choices.length;
+  syncSelectWrappers();
 }
 
 function fail(error) {
@@ -67,12 +129,13 @@ async function loadSettings(preserve = false) {
   const current = ++revision;
   ready = Boolean(workspace && agent);
   loading = !ready;
-  status(ready ? hint : "正在获取可用模型…");
+  status(ready ? "" : "正在获取可用模型…");
   sync();
   if (ready) return;
   const previous = preserve ? [$("model").value, $("thinking").value, $("mode").value] : [];
   const provider = $("provider").value;
   if (!preserve) for (const id of ["model", "thinking", "mode"]) $(id).replaceChildren();
+  syncSelectWrappers();
   try {
     const catalog = await rpc({ op: "catalog", provider });
     if (current !== revision) return;
@@ -98,7 +161,6 @@ async function loadSettings(preserve = false) {
     if (current === revision) fail(error);
   }
 }
-
 
 // 同名目标显示足以区分彼此的短 ID，选择列表和已选标题始终使用同一名称。
 function distinguish(items, key, field) {
@@ -160,6 +222,7 @@ function closeMenu() {
   clearTimeout(suggestionTimer);
   ++suggestionVersion;
   menu = null;
+  document.body.classList.remove("picker-open");
   $("chooser").hidden = true;
   $("results").replaceChildren();
   rows = [];
@@ -198,20 +261,53 @@ function choose(index) {
   input.focus();
 }
 
+function rowIconFor(item) {
+  if (menu.trigger) {
+    if (menu.trigger.kind === "slash") return icon(ICONS.command);
+    return icon(item.description === "目录" ? ICONS.workspace : ICONS.file);
+  }
+  if (menu.kind === "workspace") return icon(ICONS.workspace);
+  return icon(item.value === null ? ICONS.newChat : ICONS.thread);
+}
+
+function isCurrentItem(item) {
+  if (menu.trigger) return false;
+  if (menu.kind === "workspace") return Boolean(workspace && item.value?.id === workspace.id);
+  if (item.value === null) return !agent;
+  return Boolean(agent && item.value?.id === agent.id);
+}
+
 function renderRows() {
   const query = $("search").value.trim().toLowerCase();
   rows = menu.items.filter((item) => (item.name + " " + item.description).toLowerCase().includes(query));
   const list = $("results");
   list.replaceChildren();
-  if (!rows.length) list.textContent = "没有匹配项";
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "没有匹配项";
+    list.append(empty);
+    return;
+  }
   rows.forEach((item, index) => {
     const button = document.createElement("button");
-    const name = document.createElement("span"), detail = document.createElement("small");
+    button.type = "button";
+    if (!menu.trigger && menu.kind === "thread" && item.value === null) button.classList.add("is-new");
+    const name = document.createElement("span");
+    const detail = document.createElement("small");
     name.textContent = item.name;
     detail.textContent = item.description;
+    button.append(rowIconFor(item));
+    if (!menu.trigger && menu.kind === "thread" && item.value?.running) {
+      const dot = document.createElement("i");
+      dot.className = "live-dot";
+      button.append(dot);
+    }
     button.append(name, detail);
+    if (isCurrentItem(item)) button.append(icon(ICONS.check, "row-check"));
     button.tabIndex = -1;
     button.onmousedown = (event) => event.preventDefault();
+    button.onmouseenter = () => point(index);
     button.onclick = () => choose(index);
     list.append(button);
   });
@@ -221,12 +317,18 @@ function renderRows() {
 
 function showMenu(config) {
   menu = config;
+  const isSuggest = Boolean(menu.trigger);
+  document.body.classList.toggle("picker-open", !isSuggest);
   $("chooser").hidden = false;
-  $("chooser").classList.toggle("suggest", Boolean(menu.trigger));
-  $("search").hidden = Boolean(menu.trigger);
+  $("chooser").classList.toggle("suggest", isSuggest);
+  $("chooser-head").hidden = isSuggest;
+  $("chooser-foot").hidden = isSuggest;
+  $("suggest-head").hidden = !isSuggest;
   $("search").value = "";
-  if (!menu.trigger) {
-    $("search").placeholder = menu.kind === "workspace" ? "搜索项目或工作区" : "搜索当前工作区的最近对话";
+  if (isSuggest) {
+    $("suggest-title").textContent = menu.trigger.kind === "slash" ? "斜杠命令" : "引用文件";
+  } else {
+    $("search").placeholder = menu.kind === "workspace" ? "搜索项目或工作区…" : "搜索当前工作区的最近对话…";
     $("search").focus();
   }
   renderRows();
@@ -242,10 +344,21 @@ $("thread").onclick = () => {
     .map((a) => ({ name: a.title, description: a.provider + (a.running ? " · 进行中" : ""), value: a }));
   showMenu({ kind: "thread", items: [{ name: "＋ 新对话", description: workspace.name, value: null }, ...items] });
 };
+$("continue-clear").onclick = () => {
+  if (sending) return;
+  agent = null;
+  targetLost = false;
+  loadSettings();
+  input.focus();
+};
+$("chooser-esc").onclick = () => {
+  closeMenu();
+  input.focus();
+};
 $("search").oninput = renderRows;
-$("provider").onchange = () => { loadSettings(); input.focus(); };
-$("model").onchange = () => { updateThinking(); input.focus(); };
-$("mode").onchange = $("thinking").onchange = () => input.focus();
+$("provider").onchange = () => { syncSelectWrappers(); loadSettings(); input.focus(); };
+$("model").onchange = () => { syncSelectWrappers(); updateThinking(); input.focus(); };
+$("mode").onchange = $("thinking").onchange = () => { syncSelectWrappers(); input.focus(); };
 
 function suggest() {
   closeMenu();
@@ -277,6 +390,7 @@ input.onblur = () => { if (!menu || menu.trigger) closeMenu(); };
 function drawImages() {
   $("images").replaceChildren(...images.map((file) => {
     const button = document.createElement("button"), thumb = document.createElement("img");
+    button.type = "button";
     thumb.src = file.previewUri;
     thumb.alt = file.name;
     button.title = "移除 " + file.name;
