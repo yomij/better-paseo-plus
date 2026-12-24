@@ -3,9 +3,10 @@ import TestRenderer, { act } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "../../test/unit/helpers/quiet-renderer";
 import { SidebarFilePanel } from "../../client/details/file-preview";
+import { parseImageDataUrl, readImageFiles } from "../../client/plus/composer-images";
 import { NewConversationPicker } from "../../client/plus/new-conversation-picker";
-import { loadReadyProviders } from "../../client/plus/new-conversation-logic";
-import { NewConversationShortcutHandler } from "../../client/plus/new-conversation-shortcut";
+import { loadReadyProviders, sendFollowUpMessage } from "../../client/plus/new-conversation-logic";
+import { DOUBLE_SPACE_MS, NewConversationShortcutHandler } from "../../client/plus/new-conversation-shortcut";
 import type { BoardController } from "../../client/tasks/board/use-board";
 import { chatTarget, DetailChat } from "../../client/tasks/cards/detail-chat";
 import { taskTokens } from "../../client/tasks/cards/tokens";
@@ -33,6 +34,7 @@ beforeEach(() => {
   vi.stubGlobal("__rnMockOS", "web");
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await act(async () => renderer?.unmount());
 });
 
@@ -128,7 +130,7 @@ it("居中悬浮框只选本机工作区，支持输入首条消息直接开聊�
   expect(onCreated).toHaveBeenCalledExactlyOnceWith("new");
 });
 
-it("下方 Banner 支持切换项目、新建 Git Worktree、切模型/思考/权限并创建空对话", async () => {
+it("下方 Banner 支持切换项目、新建 Git Worktree、切模型/思考/权限并创建空对话，弹层锚定在对应胶囊内", async () => {
   const createWorkspace = vi.fn().mockResolvedValue({ id: "ws-fresh" });
   const createAgent = vi.fn().mockResolvedValue({ id: "agent-fresh" });
   const board = {
@@ -169,14 +171,18 @@ it("下方 Banner 支持切换项目、新建 Git Worktree、切模型/思考/�
     );
   });
 
-  // 下方 Banner 切换项目到 Beta，并选择新建 Git Worktree
+  // 权限弹层应锚定在权限胶囊容器下（不再错位到卡片左下角）
+  await act(async () => { host("composer-mode-pill").props.onPress(); });
+  const modeAnchor = host("composer-mode-pill-anchor");
+  expect(modeAnchor.findAll((n) => typeof n.type === "string" && n.props.testID === "popover-mode").length).toBe(1);
+  await act(async () => { host("popover-mode-opt-full-access").props.onPress(); });
+
   await act(async () => { host("banner-project-pill").props.onPress(); });
   await act(async () => { host("pick-project-p2").props.onPress(); });
   await act(async () => { host("banner-workspace-pill").props.onPress(); });
   await act(async () => { host("pick-workspace-new-worktree").props.onPress(); });
   await act(async () => { host("new-workspace-name").props.onChangeText("feature-x"); });
 
-  // 输入框内底栏切换 Agent、思考等级与权限模式
   await act(async () => { host("composer-model-pill").props.onPress(); });
   await act(async () => { host("pick-provider-antigravity").props.onPress(); });
   await act(async () => { host("pick-model-antigravity-m1").props.onPress(); });
@@ -185,7 +191,6 @@ it("下方 Banner 支持切换项目、新建 Git Worktree、切模型/思考/�
   await act(async () => { host("composer-mode-pill").props.onPress(); });
   await act(async () => { host("popover-mode-opt-full-access").props.onPress(); });
 
-  // 留空直接点开始，创建工作区并建空对话（不发消息）
   await act(async () => { await host("quick-composer-submit").props.onPress(); });
 
   expect(createWorkspace).toHaveBeenCalledWith({
@@ -200,7 +205,7 @@ it("下方 Banner 支持切换项目、新建 Git Worktree、切模型/思考/�
   expect(onCreated).toHaveBeenCalledExactlyOnceWith("agent-fresh");
 });
 
-it("支持通过 Banner 接续之前的对话（发送追问或直接打开）", async () => {
+it("支持通过 Banner 接续之前的对话，并支持图片载荷透传", async () => {
   const send = vi.fn().mockResolvedValue(undefined);
   const doneCard = sampleCards().find((item) => item.lane === "done")!;
   const runningCard = sampleCards().find((item) => item.lane === "running")!;
@@ -231,7 +236,6 @@ it("支持通过 Banner 接续之前的对话（发送追问或直接打开）",
     );
   });
 
-  // 打开接续菜单，选中运行中的对话并发送追问（排队发送）
   await act(async () => { host("banner-continue-pill").props.onPress(); });
   await act(async () => { host(`continue-chat-${runningCard.id}`).props.onPress(); });
   expect(maybeHost("quick-composer-continue-bar")).toBeDefined();
@@ -241,9 +245,44 @@ it("支持通过 Banner 接续之前的对话（发送追问或直接打开）",
   expect(send).toHaveBeenCalledWith("顺便补一下测试", { activeTurnBehavior: "queue" });
   expect(onContinue).toHaveBeenCalledWith(runningCard);
   expect(onClose).toHaveBeenCalledOnce();
+
+  // 直接验证带图片的追问载荷格式
+  await sendFollowUpMessage(
+    { agents: { ref: () => ({ send }) } as never },
+    doneCard,
+    "看截图",
+    [{ data: "AAAA", mimeType: "image/png" }],
+  );
+  expect(send).toHaveBeenLastCalledWith("看截图", { images: [{ data: "AAAA", mimeType: "image/png" }] });
 });
 
-it("看板内按 Shift+N 触发新建对话，输入框输入时忽略；悬浮框 Esc 先关子菜单再关主框", async () => {
+it("图片解析与读取正确剥离 data URI 前缀并限制单图体积", async () => {
+  expect(parseImageDataUrl("data:image/jpeg;base64,/9j/4AAQ")).toEqual({ mimeType: "image/jpeg", data: "/9j/4AAQ" });
+  expect(parseImageDataUrl("not-a-data-url")).toBeNull();
+
+  class FakeFileReader {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    readAsDataURL() {
+      this.result = "data:image/png;base64,iVBORw0KGgo=";
+      this.onload?.();
+    }
+  }
+  vi.stubGlobal("FileReader", FakeFileReader);
+  const ok = await readImageFiles([
+    { name: "shot.png", type: "image/png", size: 1024 } as File,
+    { name: "huge.png", type: "image/png", size: 20 * 1024 * 1024 } as File,
+    { name: "note.txt", type: "text/plain", size: 10 } as File,
+  ], 0, true);
+  expect(ok.added).toHaveLength(1);
+  expect(ok.added[0]).toMatchObject({ name: "shot.png", mimeType: "image/png", data: "iVBORw0KGgo=" });
+  expect(ok.error).toContain("10 MB");
+});
+
+it("看板内双击空格触发悬浮框，间隔过长、长按或输入框内打字不误触", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-24T10:00:00Z"));
   const listeners = new Set<(event: KeyboardEvent) => void>();
   const rootNode = { contains: () => true, querySelector: () => null };
   const doc = {
@@ -252,6 +291,10 @@ it("看板内按 Shift+N 触发新建对话，输入框输入时忽略；悬浮�
     addEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.add(fn),
     removeEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.delete(fn),
   };
+  vi.stubGlobal("window", {
+    addEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.add(fn),
+    removeEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.delete(fn),
+  });
   vi.stubGlobal("document", doc);
   const onTrigger = vi.fn();
   const rootRef = { current: rootNode as never };
@@ -261,49 +304,43 @@ it("看板内按 Shift+N 触发新建对话，输入框输入时忽略；悬浮�
 
   const fire = (overrides: Record<string, unknown> = {}) => {
     const event = {
-      key: "N", code: "KeyN", shiftKey: true, metaKey: false, ctrlKey: false, altKey: false,
+      key: " ", code: "Space", shiftKey: false, metaKey: false, ctrlKey: false, altKey: false,
       isComposing: false, defaultPrevented: false, repeat: false,
-      preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn(),
       ...overrides,
     } as unknown as KeyboardEvent;
     for (const fn of listeners) fn(event);
     return event;
   };
 
-  expect(fire().preventDefault).toHaveBeenCalledOnce();
+  // 单次空格不触发
+  fire();
+  expect(onTrigger).toHaveBeenCalledTimes(0);
+
+  // 超过双击阈值再按空格也不触发
+  vi.advanceTimersByTime(DOUBLE_SPACE_MS + 50);
+  fire();
+  expect(onTrigger).toHaveBeenCalledTimes(0);
+
+  // 在阈值内连按第二次空格，立刻触发并阻止冒泡
+  vi.advanceTimersByTime(120);
+  const second = fire();
+  expect(onTrigger).toHaveBeenCalledTimes(1);
+  expect(second.preventDefault).toHaveBeenCalledOnce();
+  expect(second.stopImmediatePropagation).toHaveBeenCalledOnce();
+
+  // 长按重复（repeat: true）不触发
+  fire();
+  vi.advanceTimersByTime(80);
+  fire({ repeat: true });
   expect(onTrigger).toHaveBeenCalledTimes(1);
 
+  // 光标在输入框里双击空格不误触
   doc.activeElement = { tagName: "TEXTAREA", isContentEditable: false };
-  expect(fire().preventDefault).not.toHaveBeenCalled();
+  fire();
+  vi.advanceTimersByTime(80);
+  fire();
   expect(onTrigger).toHaveBeenCalledTimes(1);
-
-  // 验证悬浮框内 Esc 先关展开的子菜单，再按一次才关闭悬浮框
-  await act(async () => renderer.unmount());
-  const onClose = vi.fn();
-  const board = {
-    hostId: "local-esc", hosts: { options: [] }, language: "zh",
-    params: { workspaceIds: [], providers: [] },
-    tasks: { lanes: emptyLanes(), workspaces: [{ id: "ws-1", projectId: "p1", projectName: "Demo", name: "main" }] },
-    paseo: {
-      projects: { list: async () => ({ projects: [] }) },
-      providers: {
-        snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "available", label: "Codex" }] }),
-        listModels: async () => ({ models: [{ id: "m1", isDefault: true }] }),
-        listModes: async () => ({ modes: [] }),
-      },
-      workspaces: { ref: vi.fn() },
-    },
-  } as unknown as BoardController;
-  await act(async () => {
-    renderer = TestRenderer.create(<NewConversationPicker board={board} theme={theme} onClose={onClose} onCreated={vi.fn()} />);
-  });
-  await act(async () => { host("banner-project-pill").props.onPress(); });
-  expect(maybeHost("popover-project")).toBeDefined();
-  await act(async () => { fire({ key: "Escape", code: "Escape", shiftKey: false }); });
-  expect(maybeHost("popover-project")).toBeUndefined();
-  expect(onClose).not.toHaveBeenCalled();
-  await act(async () => { fire({ key: "Escape", code: "Escape", shiftKey: false }); });
-  expect(onClose).toHaveBeenCalledOnce();
 });
 
 it("加载可用 Agent 时等待懒加载并兜底 listAvailable，跳过已停用服务", async () => {

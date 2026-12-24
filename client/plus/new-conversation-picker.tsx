@@ -17,6 +17,13 @@ import { HOST_FONT as F, HOST_LINE, TaskText as Text, taskControlHeight, useTask
 import { useRequestProjectIcons } from "../tasks/board/project-icons";
 import type { BoardController } from "../tasks/board/use-board";
 import {
+  bindComposerImageEvents,
+  imageAttemptSignature,
+  openImageFilePicker,
+  readImageFiles,
+  type ComposerImageAttachment,
+} from "./composer-images";
+import {
   NEW_DIR_WORKSPACE,
   NEW_WORKTREE_WORKSPACE,
   NO_PROJECT_ID,
@@ -39,6 +46,7 @@ import {
   type SavedNewConversationSelection,
 } from "./new-conversation-logic";
 import {
+  ComposerImageStrip,
   ContinuePopover,
   ModelPopover,
   ProjectPopover,
@@ -70,7 +78,8 @@ const entranceStyle = StyleSheet.create({
 
 const NOOP_ICON_REQUEST = () => {};
 
-function BannerPill({ testID, leading, label, active, disabled, tip, onPress, colors }: {
+/** 胶囊按钮及其锚定弹层：弹层直接挂在胶囊容器下，始终精准对齐对应按钮。 */
+function BannerPill({ testID, leading, label, active, disabled, tip, onPress, colors, popover }: {
   testID: string;
   leading?: React.ReactNode;
   label: string;
@@ -79,43 +88,48 @@ function BannerPill({ testID, leading, label, active, disabled, tip, onPress, co
   tip?: string;
   onPress(): void;
   colors: PluginTheme["colors"];
+  popover?: React.ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
   return (
-    <Pressable
-      testID={testID}
-      accessibilityRole="button"
-      accessibilityState={{ expanded: active, disabled }}
-      disabled={disabled}
-      {...tipProps(tip)}
-      onHoverIn={() => setHovered(true)}
-      onHoverOut={() => setHovered(false)}
-      onPress={onPress}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 5,
-        height: 26,
-        paddingHorizontal: 8,
-        borderRadius: 6,
-        backgroundColor: active || hovered ? colors.surface2 : "transparent",
-        opacity: disabled ? 0.5 : 1,
-        maxWidth: 210,
-      }}
-    >
-      {leading}
-      <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: F.sm, color: active ? colors.foreground : colors.foregroundMuted, fontWeight: active ? "500" : "400" }}>
-        {label}
-      </Text>
-      <Icon name="ChevronDown" size={11} color={colors.foregroundMuted} />
-    </Pressable>
+    <View testID={`${testID}-anchor`} style={{ position: "relative", zIndex: active ? 50 : 1 }}>
+      <Pressable
+        testID={testID}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: active, disabled }}
+        disabled={disabled}
+        {...tipProps(active ? undefined : tip)}
+        onHoverIn={() => setHovered(true)}
+        onHoverOut={() => setHovered(false)}
+        onPress={onPress}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          height: 26,
+          paddingHorizontal: 8,
+          borderRadius: 6,
+          backgroundColor: active || hovered ? colors.surface2 : "transparent",
+          opacity: disabled ? 0.5 : 1,
+          maxWidth: 210,
+          ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null),
+        }}
+      >
+        {leading}
+        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: F.sm, color: active ? colors.foreground : colors.foregroundMuted, fontWeight: active ? "500" : "400" }}>
+          {label}
+        </Text>
+        <Icon name="ChevronDown" size={11} color={colors.foregroundMuted} />
+      </Pressable>
+      {popover}
+    </View>
   );
 }
 
 /**
  * 居中悬浮的极简快速对话入口：
- * - 上半区：大圆角输入框 + 内嵌模型/思考/权限小胶囊 + 圆形发送按钮（Enter 直接开聊或发送）；
- * - 下半区 Banner：选择项目、切换/新建工作区，以及「接续之前的对话」。
+ * - 上半区：大圆角输入框 + 图片粘贴/拖拽/选图缩略图 + 内嵌模型/思考/权限胶囊 + 圆形发送按钮；
+ * - 下半区 Banner：选择项目、切换/新建工作区，以及「接续之前的对话」；每个弹层均精准锚定在对应胶囊正下方。
  */
 export function NewConversationPicker({ board, theme, selected, onClose, onCreated, onContinue }: NewConversationPickerProps) {
   const zh = board.language === "zh";
@@ -127,6 +141,8 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
   const api = cardApi(board.paseo, undefined);
 
   const [prompt, setPrompt] = useState("");
+  const [images, setImages] = useState<ComposerImageAttachment[]>([]);
+  const [draggingImages, setDraggingImages] = useState(false);
   const [menu, setMenu] = useState<ComposerMenu | null>(null);
   const [catalog, setCatalog] = useState<PaseoProject[] | null>(null);
   const [createdWorkspace, setCreatedWorkspace] = useState<WorkspaceOption | null>(null);
@@ -150,7 +166,10 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const cardRef = useRef<View>(null);
   const inputRef = useRef<NativeTextInput>(null);
+  const imagesCountRef = useRef(0);
+  imagesCountRef.current = images.length;
   const submitting = useRef(false);
   const workspaceAttempt = useRef<CreationAttempt | null>(null);
   const agentAttempt = useRef<CreationAttempt | null>(null);
@@ -161,6 +180,25 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+
+  const attachFiles = useCallback(async (files: File[]) => {
+    if (submitting.current || !files.length) return;
+    const result = await readImageFiles(files, imagesCountRef.current, zh);
+    if (!mounted.current) return;
+    if (result.added.length) {
+      setImages((current) => [...current, ...result.added]);
+    }
+    if (result.error) setError(result.error);
+    else if (result.added.length) setError("");
+  }, [zh]);
+
+  // 在悬浮框范围支持粘贴剪贴板图片（Cmd+V）和拖入图片文件。
+  useEffect(() => {
+    return bindComposerImageEvents(cardRef.current, {
+      onFiles: (files) => { void attachFiles(files); },
+      onDragChange: setDraggingImages,
+    });
+  }, [attachFiles]);
 
   // 打开瞬间并行预热项目列表、本机可用 Agent 与上次偏好，界面立即弹出不卡顿。
   useEffect(() => {
@@ -257,7 +295,6 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
 
   const activeProviderEntry = readyProviders.find((item) => item.provider === activeProvider);
 
-  // 切换服务商时加载对应的模型和权限列表，用于内嵌胶囊展示与选择。
   useEffect(() => {
     if (!activeProvider) return;
     let cancelled = false;
@@ -285,7 +322,6 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
     saved,
   }), [models, activeProvider, modelOverride, workspaceCard, selected, boardState.providerLatestCard, saved]);
 
-  // 同步当前模型合法的思考等级与权限模式，避免残留跨模型失效值。
   useEffect(() => {
     if (!activeModel) return;
     const options = activeModel.thinkingOptions ?? [];
@@ -316,14 +352,14 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
     setMenu((current) => (current === next ? null : next));
   }, []);
 
-  /** 执行发送/开始对话：支持「接续已有对话」与「在所选项目/工作区直接新建对话」。 */
+  /** 执行发送/开始对话：支持文本与图片附件，支持接续已有对话或直接新建对话。 */
   const submit = useCallback(async () => {
     if (submitting.current) return;
     const text = prompt.trim();
+    const imagePayloads = images.length ? images.map(({ data, mimeType }) => ({ data, mimeType })) : undefined;
 
-    // 分支 1：接续之前的对话
     if (continueTarget) {
-      if (!text) {
+      if (!text && !imagePayloads) {
         onContinue?.(continueTarget.card);
         onClose();
         return;
@@ -332,7 +368,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
       setSaving(true);
       setError("");
       try {
-        await sendFollowUpMessage(api, continueTarget.card, text);
+        await sendFollowUpMessage(api, continueTarget.card, text, imagePayloads);
         if (mounted.current) {
           onContinue?.(continueTarget.card);
           onClose();
@@ -347,7 +383,6 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
       return;
     }
 
-    // 分支 2：在当前项目/工作区直接开始新对话
     if (!activeProject || !activeWorkspaceTarget) {
       setError(zh ? "请先在下方选择一个项目或工作区" : "Select a project or workspace below first");
       return;
@@ -440,10 +475,12 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
         ...(validMode ? { modeId: validMode } : null),
       };
 
+      const hasInitialContent = Boolean(text) || Boolean(imagePayloads);
       const agent = await api.workspaces.ref(targetWorkspaceId).agents.create({
         config,
-        ...(text ? { prompt: text } : null),
-        idempotencyKey: nextRequestKey(agentAttempt, [targetWorkspaceId, config, text]),
+        ...(hasInitialContent ? { prompt: text } : null),
+        ...(imagePayloads ? { images: imagePayloads } : null),
+        idempotencyKey: nextRequestKey(agentAttempt, [targetWorkspaceId, config, text, imageAttemptSignature(images)]),
       });
       agentAttempt.current = null;
       await writeSavedSelection(board.hostId, {
@@ -463,7 +500,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
       submitting.current = false;
     }
   }, [
-    prompt, continueTarget, onContinue, onClose, api, activeProject, activeWorkspaceTarget,
+    prompt, images, continueTarget, onContinue, onClose, api, activeProject, activeWorkspaceTarget,
     newWorkspaceName, createdWorkspace, readyProviders, saved, providersLoading, providerOverride,
     selected, filterProvider, boardState, activeProvider, models, modelOverride, thinkingId,
     modeId, modes, board.hostId, zh, onCreated,
@@ -472,7 +509,6 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
   const latestKeyRef = useRef({ menu, tryClose, submit });
   latestKeyRef.current = { menu, tryClose, submit };
 
-  // Esc 先关闭弹出的子菜单再关闭悬浮框；输入框内回车直接发送（兼容中文输入法组字）。
   useEffect(() => {
     if (Platform.OS !== "web" || typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -519,7 +555,10 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
     ? (zh ? "加载中…" : "Loading…")
     : activeModel?.label || activeModel?.id || activeProviderEntry?.label || (zh ? "选择模型" : "Model");
 
+  const hasContent = Boolean(prompt.trim()) || images.length > 0;
   const canSubmit = !saving && (Boolean(continueTarget) || (Boolean(activeProject) && Boolean(activeWorkspaceTarget)));
+  const topMenuOpen = menu === "model" || menu === "thinking" || menu === "mode";
+  const bannerMenuOpen = menu === "project" || menu === "workspace" || menu === "continue";
   const backdropColor = tokens.isDark ? "rgba(0, 0, 0, 0.48)" : "rgba(0, 0, 0, 0.22)";
   const entrance = Platform.OS === "web" && !reducedMotion ? entranceStyle : null;
 
@@ -535,345 +574,369 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
         style={[StyleSheet.absoluteFill, { backgroundColor: backdropColor }]}
       />
 
-      <View style={{ width: "100%", maxWidth: 640, gap: 8 }}>
-        <View
-          testID="new-conversation-picker"
-          style={[
-            {
-              borderRadius: 16,
-              backgroundColor: tokens.card.background,
-              ...floatEdge(chrome.edge, chrome.shadow),
-              elevation: 12,
-              overflow: "hidden",
-            },
-            entrance,
-          ]}
-        >
-          {/* 接续已有对话时的轻量提示条，随时可一键切回新对话 */}
-          {continueTarget ? (
-            <View
-              testID="quick-composer-continue-bar"
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 6,
-                paddingHorizontal: 14,
-                paddingVertical: 7,
-                backgroundColor: colors.surface1,
-                borderBottomWidth: StyleSheet.hairlineWidth,
-                borderBottomColor: chrome.border,
-              }}
-            >
-              <Icon name="History" size={13} color={colors.accent} />
-              <Text style={{ fontSize: F.sm, color: colors.foregroundMuted }}>
-                {zh ? "接续对话：" : "Continuing:"}
-              </Text>
-              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: F.sm, fontWeight: "500", color: colors.foreground }}>
-                {continueTarget.title}
-              </Text>
-              <Pressable
-                testID="quick-composer-continue-clear"
-                accessibilityRole="button"
-                accessibilityLabel={zh ? "切回新建对话" : "Switch back to new chat"}
-                onPress={() => { setContinueTarget(null); setError(""); }}
-                style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}
-              >
-                <Icon name="X" size={12} color={colors.foregroundMuted} />
-                <Text style={{ fontSize: F.sm - 1, color: colors.foregroundMuted }}>{zh ? "改建新对话" : "New chat"}</Text>
-              </Pressable>
-            </View>
-          ) : null}
-
-          {/* 主对话输入框（仿 Paseo 原生极简卡片风格） */}
-          <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, gap: 10 }}>
-            <TextInput
-              ref={inputRef}
-              testID="quick-composer-input"
-              multiline
-              value={prompt}
-              onChangeText={(value) => { setPrompt(value); if (error) setError(""); }}
-              editable={!saving}
-              autoFocus={Platform.OS === "web"}
-              placeholder={continueTarget
-                ? (zh ? "输入消息继续对话，回车发送（留空回车直接打开）…" : "Send a follow-up, or press Enter to open…")
-                : (zh ? "给智能体发消息，回车直接开始新对话…" : "Message an agent, Enter to start a new chat…")}
-              placeholderTextColor={colors.foregroundMuted}
-              accessibilityLabel={zh ? "输入对话消息" : "Message input"}
-              style={{
-                minHeight: taskControlHeight(68, scale),
-                maxHeight: 200,
-                padding: 0,
-                fontSize: Math.round((F.base + 1) * scale),
-                lineHeight: Math.round((HOST_LINE.base + 2) * scale),
-                color: colors.foreground,
-                textAlignVertical: "top",
-                ...(Platform.OS === "web" ? ({ outlineStyle: "none", resize: "none" } as object) : null),
-              }}
-            />
-
-            {/* 输入框内底栏：模型 / 思考等级 / 权限 + 右侧圆形发送按钮 */}
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
-                {continueTarget ? (
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 4 }}>
-                    <BrandMark provider={continueTarget.card.provider} hostId={board.hostId} size={14} tokens={tokens} />
-                    <Text numberOfLines={1} style={{ fontSize: F.sm, color: colors.foregroundMuted }}>
-                      {[continueTarget.card.providerLabel || continueTarget.card.provider, continueTarget.card.model].filter(Boolean).join(" · ")}
-                    </Text>
-                  </View>
-                ) : (
-                  <>
-                    <BannerPill
-                      testID="composer-model-pill"
-                      leading={activeProvider ? <BrandMark provider={activeProvider} hostId={board.hostId} size={14} tokens={tokens} /> : <Icon name="Sparkles" size={13} color={colors.foregroundMuted} />}
-                      label={modelPillLabel}
-                      active={menu === "model"}
-                      disabled={saving || providersLoading || readyProviders.length === 0}
-                      tip={zh ? "切换 Agent 或模型" : "Switch provider or model"}
-                      onPress={() => toggleMenu("model")}
-                      colors={colors}
-                    />
-                    {thinkingOptions.length > 0 ? (
-                      <BannerPill
-                        testID="composer-thinking-pill"
-                        leading={<Icon name="Brain" size={13} color={colors.foregroundMuted} />}
-                        label={selectedThinking?.label || selectedThinking?.id || (zh ? "默认思考" : "Default")}
-                        active={menu === "thinking"}
-                        disabled={saving}
-                        tip={zh ? "思考等级" : "Thinking level"}
-                        onPress={() => toggleMenu("thinking")}
-                        colors={colors}
-                      />
-                    ) : null}
-                    {modes.length > 0 ? (
-                      <BannerPill
-                        testID="composer-mode-pill"
-                        leading={<Icon name="Shield" size={13} color={colors.foregroundMuted} />}
-                        label={selectedMode?.label || (zh ? "默认权限" : "Default mode")}
-                        active={menu === "mode"}
-                        disabled={saving}
-                        tip={zh ? "权限模式" : "Permission mode"}
-                        onPress={() => toggleMenu("mode")}
-                        colors={colors}
-                      />
-                    ) : null}
-                  </>
-                )}
-              </View>
-
-              <Pressable
-                testID="quick-composer-submit"
-                accessibilityRole="button"
-                accessibilityLabel={continueTarget
-                  ? (prompt.trim() ? (zh ? "发送并打开对话" : "Send and open") : (zh ? "打开对话" : "Open chat"))
-                  : (prompt.trim() ? (zh ? "发送并开始新对话" : "Send and start chat") : (zh ? "直接新建空对话" : "Start empty chat"))}
-                {...tipProps(prompt.trim() ? (zh ? "发送 (Enter)" : "Send (Enter)") : (zh ? "开始对话 (Enter)" : "Start chat (Enter)"))}
-                disabled={!canSubmit}
-                onPress={() => { void submit(); }}
-                style={{
-                  width: 32,
-                  height: 32,
-                  borderRadius: 16,
-                  backgroundColor: colors.accent,
-                  opacity: canSubmit ? 1 : 0.45,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                {saving
-                  ? <SpinnerRing size={14} color={colors.accentForeground} />
-                  : <Icon name="CornerDownLeft" size={15} color={colors.accentForeground} />}
-              </Pressable>
-            </View>
-          </View>
-
-          {error ? (
-            <View style={{ paddingHorizontal: 16, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: chrome.border }}>
-              <Text accessibilityRole="alert" style={{ fontSize: F.sm, color: tokens.danger }}>{error}</Text>
-            </View>
-          ) : null}
-
-          {/* 下方 Banner：选项目、切换/新建工作区，以及接续之前对话 */}
+      <View
+        ref={cardRef}
+        collapsable={false}
+        testID="new-conversation-picker"
+        style={[
+          {
+            width: "100%",
+            maxWidth: 640,
+            borderRadius: 16,
+            backgroundColor: tokens.card.background,
+            ...floatEdge(draggingImages ? colors.accent : chrome.edge, chrome.shadow),
+            elevation: 12,
+          },
+          entrance,
+        ]}
+      >
+        {continueTarget ? (
           <View
-            testID="quick-composer-banner"
+            testID="quick-composer-continue-bar"
             style={{
               flexDirection: "row",
               alignItems: "center",
-              justifyContent: "space-between",
-              flexWrap: "wrap",
               gap: 6,
-              paddingHorizontal: 10,
+              paddingHorizontal: 14,
               paddingVertical: 7,
               backgroundColor: colors.surface1,
-              borderTopWidth: StyleSheet.hairlineWidth,
-              borderTopColor: chrome.border,
+              borderTopLeftRadius: 16,
+              borderTopRightRadius: 16,
+              borderBottomWidth: StyleSheet.hairlineWidth,
+              borderBottomColor: chrome.border,
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4, flexShrink: 1 }}>
-              <BannerPill
-                testID="banner-project-pill"
-                leading={activeProject?.projectId
-                  ? <ProjectIcon location={activeProject} size={14} hostId={board.hostId} />
-                  : <Icon name="FolderKanban" size={13} color={colors.foregroundMuted} />}
-                label={activeProject?.projectName ?? (zh ? "选择项目" : "Project")}
-                active={menu === "project"}
-                disabled={saving || projects.length === 0}
-                tip={zh ? "选择项目" : "Select project"}
-                onPress={() => toggleMenu("project")}
-                colors={colors}
-              />
-              {activeProject ? (
-                <BannerPill
-                  testID="banner-workspace-pill"
-                  leading={<Icon name={workspacePillIcon} size={13} color={colors.foregroundMuted} />}
-                  label={workspacePillLabel}
-                  active={menu === "workspace"}
+            <Icon name="History" size={13} color={colors.accent} />
+            <Text style={{ fontSize: F.sm, color: colors.foregroundMuted }}>
+              {zh ? "接续对话：" : "Continuing:"}
+            </Text>
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: F.sm, fontWeight: "500", color: colors.foreground }}>
+              {continueTarget.title}
+            </Text>
+            <Pressable
+              testID="quick-composer-continue-clear"
+              accessibilityRole="button"
+              accessibilityLabel={zh ? "切回新建对话" : "Switch back to new chat"}
+              onPress={() => { setContinueTarget(null); setError(""); }}
+              style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 }}
+            >
+              <Icon name="X" size={12} color={colors.foregroundMuted} />
+              <Text style={{ fontSize: F.sm - 1, color: colors.foregroundMuted }}>{zh ? "改建新对话" : "New chat"}</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {/* 主对话输入框区：支持图片缩略图预览 + 内嵌控制胶囊（弹出层向上层叠在 Banner 之上） */}
+        <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, gap: 10, zIndex: topMenuOpen ? 35 : 20 }}>
+          {images.length > 0 ? (
+            <ComposerImageStrip images={images} saving={saving} zh={zh} colors={colors} chrome={chrome} onRemove={(id) => setImages((current) => current.filter((img) => img.id !== id))} />
+          ) : null}
+
+          <TextInput
+            ref={inputRef}
+            testID="quick-composer-input"
+            multiline
+            value={prompt}
+            onChangeText={(value) => { setPrompt(value); if (error) setError(""); }}
+            editable={!saving}
+            autoFocus={Platform.OS === "web"}
+            placeholder={continueTarget
+              ? (zh ? "输入消息或粘贴图片继续对话，回车发送（留空回车直接打开）…" : "Send a message or paste an image (Enter to send or open)…")
+              : (zh ? "给智能体发消息或粘贴/拖入图片，回车直接开始新对话…" : "Message an agent or paste/drop an image, Enter to start…")}
+            placeholderTextColor={colors.foregroundMuted}
+            accessibilityLabel={zh ? "输入对话消息" : "Message input"}
+            style={{
+              minHeight: taskControlHeight(64, scale),
+              maxHeight: 200,
+              padding: 0,
+              fontSize: Math.round((F.base + 1) * scale),
+              lineHeight: Math.round((HOST_LINE.base + 2) * scale),
+              color: colors.foreground,
+              textAlignVertical: "top",
+              ...(Platform.OS === "web" ? ({ outlineStyle: "none", resize: "none" } as object) : null),
+            }}
+          />
+
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, zIndex: topMenuOpen ? 40 : 1 }}>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
+              {Platform.OS === "web" ? (
+                <Pressable
+                  testID="composer-add-image"
+                  accessibilityRole="button"
+                  accessibilityLabel={zh ? "添加图片" : "Attach image"}
+                  {...tipProps(zh ? "添加图片（也支持粘贴或拖入）" : "Attach image (or paste / drop)")}
                   disabled={saving}
-                  tip={zh ? "切换工作区或新建工作区 / Worktree" : "Switch or create workspace / worktree"}
-                  onPress={() => toggleMenu("workspace")}
-                  colors={colors}
-                />
+                  onPress={() => openImageFilePicker((files) => { void attachFiles(files); })}
+                  style={{
+                    width: 26,
+                    height: 26,
+                    borderRadius: 6,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    opacity: saving ? 0.45 : 1,
+                    ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null),
+                  }}
+                >
+                  <Icon name="Plus" size={15} color={colors.foregroundMuted} />
+                </Pressable>
               ) : null}
+
+              {continueTarget ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 4 }}>
+                  <BrandMark provider={continueTarget.card.provider} hostId={board.hostId} size={14} tokens={tokens} />
+                  <Text numberOfLines={1} style={{ fontSize: F.sm, color: colors.foregroundMuted }}>
+                    {[continueTarget.card.providerLabel || continueTarget.card.provider, continueTarget.card.model].filter(Boolean).join(" · ")}
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <BannerPill
+                    testID="composer-model-pill"
+                    leading={activeProvider ? <BrandMark provider={activeProvider} hostId={board.hostId} size={14} tokens={tokens} /> : <Icon name="Sparkles" size={13} color={colors.foregroundMuted} />}
+                    label={modelPillLabel}
+                    active={menu === "model"}
+                    disabled={saving || providersLoading || readyProviders.length === 0}
+                    tip={zh ? "切换 Agent 或模型" : "Switch provider or model"}
+                    onPress={() => toggleMenu("model")}
+                    colors={colors}
+                    popover={menu === "model" ? (
+                      <ModelPopover
+                        providers={readyProviders}
+                        activeProvider={activeProvider}
+                        models={models}
+                        activeModelId={activeModel?.id ?? ""}
+                        loading={catalogLoading}
+                        hostId={board.hostId}
+                        zh={zh}
+                        theme={theme}
+                        chrome={chrome}
+                        tokens={tokens}
+                        onSelectProvider={(provider) => {
+                          if (provider === activeProvider) return;
+                          setProviderOverride(provider);
+                          setModelOverride(undefined);
+                          setThinkingId("");
+                          setModeId("");
+                          setError("");
+                        }}
+                        onSelectModel={(modelId) => {
+                          setModelOverride(modelId);
+                          setThinkingId("");
+                          setMenu(null);
+                          setError("");
+                        }}
+                      />
+                    ) : null}
+                  />
+                  {thinkingOptions.length > 0 ? (
+                    <BannerPill
+                      testID="composer-thinking-pill"
+                      leading={<Icon name="Brain" size={13} color={colors.foregroundMuted} />}
+                      label={selectedThinking?.label || selectedThinking?.id || (zh ? "默认思考" : "Default")}
+                      active={menu === "thinking"}
+                      disabled={saving}
+                      tip={zh ? "思考等级" : "Thinking level"}
+                      onPress={() => toggleMenu("thinking")}
+                      colors={colors}
+                      popover={menu === "thinking" ? (
+                        <SimpleOptionPopover
+                          testID="popover-thinking"
+                          value={thinkingId}
+                          theme={theme}
+                          chrome={chrome}
+                          options={[
+                            { id: "", label: zh ? "默认思考" : "Model default" },
+                            ...thinkingOptions.map((item) => ({ id: item.id, label: item.label || item.id })),
+                          ]}
+                          onSelect={(value) => { setThinkingId(value); setMenu(null); }}
+                        />
+                      ) : null}
+                    />
+                  ) : null}
+                  {modes.length > 0 ? (
+                    <BannerPill
+                      testID="composer-mode-pill"
+                      leading={<Icon name="Shield" size={13} color={colors.foregroundMuted} />}
+                      label={selectedMode?.label || (zh ? "默认权限" : "Default mode")}
+                      active={menu === "mode"}
+                      disabled={saving}
+                      tip={zh ? "权限模式" : "Permission mode"}
+                      onPress={() => toggleMenu("mode")}
+                      colors={colors}
+                      popover={menu === "mode" ? (
+                        <SimpleOptionPopover
+                          testID="popover-mode"
+                          value={modeId}
+                          theme={theme}
+                          chrome={chrome}
+                          options={[
+                            { id: "", label: zh ? "默认权限" : "Default mode" },
+                            ...modes,
+                          ]}
+                          onSelect={(value) => { setModeId(value); setMenu(null); }}
+                        />
+                      ) : null}
+                    />
+                  ) : null}
+                </>
+              )}
             </View>
 
-            {boardState.continuable.length > 0 ? (
-              <BannerPill
-                testID="banner-continue-pill"
-                leading={<Icon name="History" size={13} color={continueTarget ? colors.accent : colors.foregroundMuted} />}
-                label={continueTarget ? (zh ? "切换历史对话" : "Switch chat") : (zh ? "接续之前对话" : "Continue chat")}
-                active={menu === "continue"}
-                disabled={saving}
-                tip={zh ? "选择之前的对话继续发送或直接打开" : "Pick a previous conversation to continue"}
-                onPress={() => toggleMenu("continue")}
-                colors={colors}
-              />
-            ) : null}
+            <Pressable
+              testID="quick-composer-submit"
+              accessibilityRole="button"
+              accessibilityLabel={continueTarget
+                ? (hasContent ? (zh ? "发送并打开对话" : "Send and open") : (zh ? "打开对话" : "Open chat"))
+                : (hasContent ? (zh ? "发送并开始新对话" : "Send and start chat") : (zh ? "直接新建空对话" : "Start empty chat"))}
+              {...tipProps(hasContent ? (zh ? "发送 (Enter)" : "Send (Enter)") : (zh ? "开始对话 (Enter)" : "Start chat (Enter)"))}
+              disabled={!canSubmit}
+              onPress={() => { void submit(); }}
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 16,
+                backgroundColor: colors.accent,
+                opacity: canSubmit ? 1 : 0.45,
+                alignItems: "center",
+                justifyContent: "center",
+                ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null),
+              }}
+            >
+              {saving
+                ? <SpinnerRing size={14} color={colors.accentForeground} />
+                : <Icon name="CornerDownLeft" size={15} color={colors.accentForeground} />}
+            </Pressable>
           </View>
         </View>
 
-        {/* 展开的轻量菜单面板：紧贴在悬浮框下方，不遮挡正在输入的内容 */}
-        {menu === "project" ? (
-          <ProjectPopover
-            projects={projects}
-            selectedKey={activeProject?.key ?? ""}
-            hostId={board.hostId}
-            zh={zh}
-            theme={theme}
-            chrome={chrome}
-            onSelect={(projectKey) => {
-              setProjectKeyOverride(projectKey);
-              setWorkspaceTargetOverride(undefined);
-              setNewWorkspaceName("");
-              setContinueTarget(null);
-              setMenu(null);
-              setError("");
-            }}
-          />
+        {error ? (
+          <View style={{ paddingHorizontal: 16, paddingVertical: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: chrome.border }}>
+            <Text accessibilityRole="alert" style={{ fontSize: F.sm, color: tokens.danger }}>{error}</Text>
+          </View>
         ) : null}
 
-        {menu === "workspace" ? (
-          <WorkspacePopover
-            project={activeProject}
-            projects={projects}
-            selectedTarget={activeWorkspaceTarget}
-            newWorkspaceName={newWorkspaceName}
-            zh={zh}
-            theme={theme}
-            chrome={chrome}
-            onChangeNewName={setNewWorkspaceName}
-            onSelectWorkspace={(projectKey, workspaceId) => {
-              setProjectKeyOverride(projectKey);
-              setWorkspaceTargetOverride(workspaceId);
-              setNewWorkspaceName("");
-              setContinueTarget(null);
-              setMenu(null);
-              setError("");
-            }}
-            onSelectMode={(mode) => {
-              setWorkspaceTargetOverride(mode);
-              setContinueTarget(null);
-              setError("");
-            }}
-          />
-        ) : null}
+        {/* 下方 Banner：选项目、切换/新建工作区，以及接续之前对话 */}
+        <View
+          testID="quick-composer-banner"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 6,
+            paddingHorizontal: 10,
+            paddingVertical: 7,
+            backgroundColor: colors.surface1,
+            borderBottomLeftRadius: 16,
+            borderBottomRightRadius: 16,
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: chrome.border,
+            zIndex: bannerMenuOpen ? 35 : 15,
+          }}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4, flexShrink: 1 }}>
+            <BannerPill
+              testID="banner-project-pill"
+              leading={activeProject?.projectId
+                ? <ProjectIcon location={activeProject} size={14} hostId={board.hostId} />
+                : <Icon name="FolderKanban" size={13} color={colors.foregroundMuted} />}
+              label={activeProject?.projectName ?? (zh ? "选择项目" : "Project")}
+              active={menu === "project"}
+              disabled={saving || projects.length === 0}
+              tip={zh ? "选择项目" : "Select project"}
+              onPress={() => toggleMenu("project")}
+              colors={colors}
+              popover={menu === "project" ? (
+                <ProjectPopover
+                  projects={projects}
+                  selectedKey={activeProject?.key ?? ""}
+                  hostId={board.hostId}
+                  zh={zh}
+                  theme={theme}
+                  chrome={chrome}
+                  onSelect={(projectKey) => {
+                    setProjectKeyOverride(projectKey);
+                    setWorkspaceTargetOverride(undefined);
+                    setNewWorkspaceName("");
+                    setContinueTarget(null);
+                    setMenu(null);
+                    setError("");
+                  }}
+                />
+              ) : null}
+            />
+            {activeProject ? (
+              <BannerPill
+                testID="banner-workspace-pill"
+                leading={<Icon name={workspacePillIcon} size={13} color={colors.foregroundMuted} />}
+                label={workspacePillLabel}
+                active={menu === "workspace"}
+                disabled={saving}
+                tip={zh ? "切换工作区或新建工作区 / Worktree" : "Switch or create workspace / worktree"}
+                onPress={() => toggleMenu("workspace")}
+                colors={colors}
+                popover={menu === "workspace" ? (
+                  <WorkspacePopover
+                    project={activeProject}
+                    projects={projects}
+                    selectedTarget={activeWorkspaceTarget}
+                    newWorkspaceName={newWorkspaceName}
+                    zh={zh}
+                    theme={theme}
+                    chrome={chrome}
+                    onChangeNewName={setNewWorkspaceName}
+                    onSelectWorkspace={(projectKey, workspaceId) => {
+                      setProjectKeyOverride(projectKey);
+                      setWorkspaceTargetOverride(workspaceId);
+                      setNewWorkspaceName("");
+                      setContinueTarget(null);
+                      setMenu(null);
+                      setError("");
+                    }}
+                    onSelectMode={(mode) => {
+                      setWorkspaceTargetOverride(mode);
+                      setContinueTarget(null);
+                      setError("");
+                    }}
+                  />
+                ) : null}
+              />
+            ) : null}
+          </View>
 
-        {menu === "model" ? (
-          <ModelPopover
-            providers={readyProviders}
-            activeProvider={activeProvider}
-            models={models}
-            activeModelId={activeModel?.id ?? ""}
-            loading={catalogLoading}
-            hostId={board.hostId}
-            zh={zh}
-            theme={theme}
-            chrome={chrome}
-            tokens={tokens}
-            onSelectProvider={(provider) => {
-              if (provider === activeProvider) return;
-              setProviderOverride(provider);
-              setModelOverride(undefined);
-              setThinkingId("");
-              setModeId("");
-              setError("");
-            }}
-            onSelectModel={(modelId) => {
-              setModelOverride(modelId);
-              setThinkingId("");
-              setMenu(null);
-              setError("");
-            }}
-          />
-        ) : null}
-
-        {menu === "thinking" ? (
-          <SimpleOptionPopover
-            testID="popover-thinking"
-            value={thinkingId}
-            theme={theme}
-            chrome={chrome}
-            options={[
-              { id: "", label: zh ? "默认思考" : "Model default" },
-              ...thinkingOptions.map((item) => ({ id: item.id, label: item.label || item.id })),
-            ]}
-            onSelect={(value) => { setThinkingId(value); setMenu(null); }}
-          />
-        ) : null}
-
-        {menu === "mode" ? (
-          <SimpleOptionPopover
-            testID="popover-mode"
-            value={modeId}
-            theme={theme}
-            chrome={chrome}
-            options={[
-              { id: "", label: zh ? "默认权限" : "Default mode" },
-              ...modes,
-            ]}
-            onSelect={(value) => { setModeId(value); setMenu(null); }}
-          />
-        ) : null}
-
-        {menu === "continue" ? (
-          <ContinuePopover
-            items={boardState.continuable}
-            selectedId={continueTarget?.id}
-            preferProjectId={activeProject?.projectId}
-            zh={zh}
-            theme={theme}
-            chrome={chrome}
-            onPick={(item) => {
-              setContinueTarget(item);
-              setMenu(null);
-              setError("");
-              inputRef.current?.focus();
-            }}
-            onOpenDirect={(item) => {
-              onContinue?.(item.card);
-              onClose();
-            }}
-          />
-        ) : null}
+          {boardState.continuable.length > 0 ? (
+            <BannerPill
+              testID="banner-continue-pill"
+              leading={<Icon name="History" size={13} color={continueTarget ? colors.accent : colors.foregroundMuted} />}
+              label={continueTarget ? (zh ? "切换历史对话" : "Switch chat") : (zh ? "接续之前对话" : "Continue chat")}
+              active={menu === "continue"}
+              disabled={saving}
+              tip={zh ? "选择之前的对话继续发送或直接打开" : "Pick a previous conversation to continue"}
+              onPress={() => toggleMenu("continue")}
+              colors={colors}
+              popover={menu === "continue" ? (
+                <ContinuePopover
+                  items={boardState.continuable}
+                  selectedId={continueTarget?.id}
+                  preferProjectId={activeProject?.projectId}
+                  zh={zh}
+                  theme={theme}
+                  chrome={chrome}
+                  onPick={(item) => {
+                    setContinueTarget(item);
+                    setMenu(null);
+                    setError("");
+                    inputRef.current?.focus();
+                  }}
+                  onOpenDirect={(item) => {
+                    onContinue?.(item.card);
+                    onClose();
+                  }}
+                />
+              ) : null}
+            />
+          ) : null}
+        </View>
       </View>
     </View>
   );

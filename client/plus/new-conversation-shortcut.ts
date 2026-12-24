@@ -1,130 +1,105 @@
-import { createElement, useEffect, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { Platform, type View } from "react-native";
-import * as plugin from "@getpaseo/plugin/client";
 import type { TasksLanguage } from "../tasks/i18n";
-import { hostOwnsNavigation } from "../tasks/board/navigation-shortcuts";
 
-export const NEW_CONVERSATION_ACTION_ID = "tasks.new-conversation";
-export const NEW_CONVERSATION_SHORTCUT_COMBO = "Shift+N";
-export const NEW_CONVERSATION_SHORTCUT_HINT = "⇧N";
+/** 两次空格敲击的最大间隔（毫秒）：快速连按两下触发，长按重复或慢速单击均不误触。 */
+export const DOUBLE_SPACE_MS = 350;
 
-// 使用独立作用域，避免干扰社区 `tasks.board` 对 H/J/K/L 快捷键数量的断言。
-const SCOPE = "tasks.board.new-conversation";
-
-interface ActionHooks {
-  useActionScope(name: string, options: { active: boolean }): object | null;
-  useActionHandler(id: string, handler: () => void | { handled: false }, options: { scope: object | null }): void;
+export function newConversationShortcutHint(language: TasksLanguage): string {
+  return language === "zh" ? "双击空格" : "Double Space";
 }
 
-const hooks = "useActionScope" in plugin && typeof plugin.useActionScope === "function"
-  && "useActionHandler" in plugin && typeof plugin.useActionHandler === "function"
-  ? plugin as unknown as ActionHooks
-  : null;
-
-let registered = false;
-const listeners = new Set<() => void>();
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
+export function newConversationShortcutBadge(): string {
+  return "␣␣";
 }
 
-function setRegistered(value: boolean) {
-  registered = value;
-  for (const listener of listeners) listener();
-}
-
-export function useNewConversationShortcutReady(): boolean {
-  return useSyncExternalStore(subscribe, () => registered);
-}
-
-/**
- * 在支持插件快捷键的 Paseo 宿主中注册「新建对话」动作（默认 Shift+N），
- * 用户也可以在 Paseo 的「设置 -> 快捷键」里自由改键。
- */
-export function registerNewConversationShortcut(client: {
-  addAction?(item: { id: string; title: string; icon?: string; context: "global" }): () => void;
-  addKeybinding?(item: { action: string; combo: string; when: { scope: string } }): () => void;
-}, language: TasksLanguage): (() => void) | undefined {
-  if (!hostOwnsNavigation() || typeof client.addAction !== "function" || typeof client.addKeybinding !== "function") return;
-  const removeAction = client.addAction({
-    id: NEW_CONVERSATION_ACTION_ID,
-    title: language === "zh" ? "新建对话" : "New conversation",
-    icon: "Plus",
-    context: "global",
-  });
-  const removeBinding = client.addKeybinding({
-    action: NEW_CONVERSATION_ACTION_ID,
-    combo: NEW_CONVERSATION_SHORTCUT_COMBO,
-    when: { scope: SCOPE },
-  });
-  setRegistered(true);
-  return () => {
-    setRegistered(false);
-    removeBinding();
-    removeAction();
-  };
-}
-
-function isEditableElement(node: Element | null): boolean {
+function isEditableOrControl(node: Element | null): boolean {
   if (!node) return false;
   const element = node as HTMLElement;
-  return element.tagName === "INPUT"
+  // 卡片本身有 data-bctaskcard，允许在选中卡片时双击空格呼出快速入口。
+  if (element.hasAttribute?.("data-bctaskcard")) return false;
+  if (
+    element.tagName === "INPUT"
     || element.tagName === "TEXTAREA"
     || element.tagName === "SELECT"
+    || element.tagName === "BUTTON"
     || element.isContentEditable
-    || Boolean(element.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'));
+  ) {
+    return true;
+  }
+  const role = element.getAttribute?.("role");
+  if (role === "textbox" || role === "button" || role === "menuitem" || role === "switch") {
+    return true;
+  }
+  return Boolean(element.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'));
 }
 
-/** 判断当前焦点状态是否允许触发看板的「新建对话」快捷键。 */
+/** 判断当前焦点状态是否允许通过双击空格呼出「新建对话」悬浮框。 */
 export function canTriggerNewConversationShortcut(rootNode: unknown): boolean {
   if (Platform.OS !== "web" || typeof document === "undefined") return false;
   const root = rootNode as HTMLElement | null;
   const active = document.activeElement;
   if (root?.querySelector?.('[data-testid="task-card-menu"]')) return false;
   if (active && active !== document.body && root && !root.contains(active)) return false;
-  if (isEditableElement(active)) return false;
+  if (isEditableOrControl(active)) return false;
   return true;
 }
 
-function HostNewConversationShortcut({ active, rootRef, onTrigger }: {
-  active: boolean;
-  rootRef: RefObject<View | null>;
-  onTrigger(): void;
-}) {
-  const scope = hooks!.useActionScope(SCOPE, { active });
-  hooks!.useActionHandler(NEW_CONVERSATION_ACTION_ID, () => {
-    if (!canTriggerNewConversationShortcut(rootRef.current)) return { handled: false as const };
-    onTrigger();
-  }, { scope });
-  return null;
-}
-
 /**
- * 看板内监听「新建对话」快捷键（默认 Shift+N）：
- * - 新版宿主优先走宿主可改键的 action/keybinding；
- * - 旧版宿主或无宿主动作注册时自动降级到 document 键盘监听。
+ * 看板内监听「双击空格」快捷键：
+ * - 在 capture 阶段监听，确保快速连按两次空格时抢在卡片单次空格预览前呼出悬浮框；
+ * - 输入框打字、长按空格重复、携带修饰键、或中间夹杂其他按键时自动重置，绝不误触。
  */
 export function NewConversationShortcutHandler({ active, rootRef, onTrigger }: {
   active: boolean;
   rootRef: RefObject<View | null>;
   onTrigger(): void;
 }) {
-  const hostReady = useNewConversationShortcutReady() && hooks !== null;
+  const lastSpaceAt = useRef(0);
+  const triggerRef = useRef(onTrigger);
+  triggerRef.current = onTrigger;
 
   useEffect(() => {
-    if (hostReady || !active || Platform.OS !== "web" || typeof document === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || !event.shiftKey) return;
-      if (event.code !== "KeyN" && event.key.toLowerCase() !== "n") return;
-      if (!canTriggerNewConversationShortcut(rootRef.current)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat) onTrigger();
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [hostReady, active, rootRef, onTrigger]);
+    lastSpaceAt.current = 0;
+    if (!active || Platform.OS !== "web") return;
+    const target: EventTarget | undefined = typeof window !== "undefined" && typeof window.addEventListener === "function"
+      ? window
+      : (typeof document !== "undefined" ? document : undefined);
+    if (!target) return;
 
-  return hostReady ? createElement(HostNewConversationShortcut, { active, rootRef, onTrigger }) : null;
+    const onKeyDown = (rawEvent: Event) => {
+      const event = rawEvent as KeyboardEvent;
+      if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+        lastSpaceAt.current = 0;
+        return;
+      }
+      const isSpace = event.code === "Space" || event.key === " ";
+      if (!isSpace) {
+        lastSpaceAt.current = 0;
+        return;
+      }
+      if (event.repeat || !canTriggerNewConversationShortcut(rootRef.current)) {
+        lastSpaceAt.current = 0;
+        return;
+      }
+      const now = Date.now();
+      if (lastSpaceAt.current > 0 && now - lastSpaceAt.current <= DOUBLE_SPACE_MS) {
+        lastSpaceAt.current = 0;
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        triggerRef.current();
+        return;
+      }
+      lastSpaceAt.current = now;
+    };
+
+    target.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      lastSpaceAt.current = 0;
+      target.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [active, rootRef]);
+
+  return null;
 }

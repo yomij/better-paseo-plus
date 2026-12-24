@@ -35,7 +35,7 @@ import { useTasksLanguage } from "../i18n";
 import { TASK_TOOLBAR_METRICS } from "../toolbar-metrics";
 import { LANES } from "./navigation";
 import { hostOwnsNavigation } from "./navigation-shortcuts";
-import { NEW_CONVERSATION_SHORTCUT_HINT } from "../../plus/new-conversation-shortcut";
+import { newConversationShortcutBadge, newConversationShortcutHint } from "../../plus/new-conversation-shortcut";
 
 export type FilterMenu = "project" | "workspace" | "host" | "agent" | "label" | "sort" | "laneWidth" | `chips:${ChipGroupKind}`;
 
@@ -283,16 +283,16 @@ function DesktopToolbarView(props: {
       {props.expand ? <RoundButton icon={props.expand.maximized ? "Minimize2" : "Maximize2"} label={expandLabel} tip={expandLabel}
         theme={theme} onPress={props.expand.toggle} testID="toolbar-maximize" size={roundButtonSize(scale)} /> : null}
       {inlineSearch && !compactActions ? (
-        <HoverPressable hoverTheme={theme} accessibilityRole="button" accessibilityLabel={`${strings.newConversation} (${NEW_CONVERSATION_SHORTCUT_HINT})`}
-          {...tipProps(`${strings.newConversation} (${NEW_CONVERSATION_SHORTCUT_HINT})`)} testID="toolbar-new-task" onPress={props.onCreate}
+        <HoverPressable hoverTheme={theme} accessibilityRole="button" accessibilityLabel={`${strings.newConversation} (${newConversationShortcutHint(board.language)})`}
+          {...tipProps(`${strings.newConversation} (${newConversationShortcutHint(board.language)})`)} testID="toolbar-new-task" onPress={props.onCreate}
           style={() => ({ flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 6, paddingHorizontal: 10, height: toolbarButtonSize(scale), backgroundColor: colors.accent })}>
           <Icon name="Plus" size={15} color={colors.accentForeground} />
           <Text style={{ color: colors.accentForeground, fontSize: F.base, fontWeight: "600" }}>{strings.newConversation}</Text>
           {Platform.OS === "web" ? (
-            <Text style={{ color: colors.accentForeground, opacity: 0.72, fontFamily: TASK_MONO, fontSize: F.sm - 1, marginLeft: 2 }}>{NEW_CONVERSATION_SHORTCUT_HINT}</Text>
+            <Text style={{ color: colors.accentForeground, opacity: 0.72, fontFamily: TASK_MONO, fontSize: F.sm - 1, marginLeft: 2 }}>{newConversationShortcutBadge()}</Text>
           ) : null}
         </HoverPressable>
-      ) : <RoundButton icon="Plus" label={strings.newConversation} tip={`${strings.newConversation} (${NEW_CONVERSATION_SHORTCUT_HINT})`} theme={theme} onPress={props.onCreate} testID="toolbar-new-task" size={roundButtonSize(scale)} />}
+      ) : <RoundButton icon="Plus" label={strings.newConversation} tip={`${strings.newConversation} (${newConversationShortcutHint(board.language)})`} theme={theme} onPress={props.onCreate} testID="toolbar-new-task" size={roundButtonSize(scale)} />}
       {compactActions ? (
         <>
           {props.filters ? <RoundButton icon="Filter" label={strings.filters} theme={theme} badge={props.filters.count} onPress={props.filters.onPress} size={roundButtonSize(scale)} iconSize={roundIconSize(scale)} testID="toolbar-filters" /> : null}

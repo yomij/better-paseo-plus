@@ -436,22 +436,29 @@ export function buildWorkspaceSource(project: Pick<LocalProjectEntry, "projectId
     : { kind: "directory", projectId: project.projectId, path: project.projectPath };
 }
 
-/** 向已有对话发送追问：运行中优先排队发送（兼容旧版宿主自动回退普通 send）。 */
+export interface AgentImagePayload {
+  data: string;
+  mimeType: string;
+}
+
+/** 向已有对话发送追问（可选附带图片）：运行中优先排队发送（兼容旧版宿主自动回退普通 send）。 */
 export async function sendFollowUpMessage(
   api: Pick<PaseoApi, "agents">,
   card: Pick<TaskCard, "id" | "status">,
   text: string,
+  images?: readonly AgentImagePayload[],
 ): Promise<void> {
   const handle = api.agents.ref(card.id);
+  const imageOpts = images?.length ? { images: [...images] } : undefined;
   if (card.status === "running") {
     try {
       // 锁定的 0.16 类型定义早于新版本加入的 "queue" 选项；旧版宿主不支持时会走下方回退。
-      const queueOptions = { activeTurnBehavior: "queue" } as unknown as Parameters<typeof handle.send>[1];
+      const queueOptions = { activeTurnBehavior: "queue", ...imageOpts } as unknown as Parameters<typeof handle.send>[1];
       await handle.send(text, queueOptions);
       return;
     } catch {
       // 旧版宿主不支持插件队列发送时回退普通 send。
     }
   }
-  await handle.send(text);
+  await handle.send(text, imageOpts);
 }

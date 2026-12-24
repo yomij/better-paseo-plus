@@ -14,7 +14,6 @@ import {
 import { encodeBoardParams, lastBoardParams } from "./board/params";
 import { BOARD_STRINGS } from "./board/strings";
 import { registerBoardNavigation } from "./board/navigation-shortcuts";
-import { registerNewConversationShortcut } from "../plus/new-conversation-shortcut";
 import { subscribeHostLanguage } from "../i18n/host-language";
 import { onTasksLanguageChange, resolveTasksLanguage } from "./i18n";
 import { SETTINGS_SCREEN_ID, setSettingsTab } from "../settings-tab";
@@ -103,7 +102,6 @@ export function contributeTasks(client: PluginClientContext): () => void {
   const registerBoard = () => {
     const removeSidebar = client.addSidebarHeaderItem({ id: "tasks", title: BOARD_STRINGS[language].name, Component: TasksSidebarEntry });
     const removeNavigation = registerBoardNavigation(actions, language);
-    const removeNewConversation = registerNewConversationShortcut(actions, language);
     const store = native ? deviceTasksStore() : null;
     let useHost = usesHostShortcut(store?.current()?.openShortcut);
     let removeCommands = registerCommands(useHost);
@@ -116,7 +114,6 @@ export function contributeTasks(client: PluginClientContext): () => void {
     });
     return () => {
       unsubscribe?.();
-      removeNewConversation?.();
       removeNavigation?.();
       removeCommands();
       void removeSidebar();

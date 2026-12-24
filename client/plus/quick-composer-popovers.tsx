@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
-import { Platform, Pressable, StyleSheet, View, type ViewStyle } from "react-native";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Image, Platform, Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
+import type { ComposerImageAttachment } from "./composer-images";
 import { floatEdge } from "../ui/edge";
 import { MENU, type MenuChrome } from "../ui/menu/menu-model";
 import { BrandMark, ProjectIcon, StatusIcon, type TaskTokens } from "../tasks/cards";
@@ -31,17 +32,36 @@ interface PopoverFrameProps {
 }
 
 function PopoverFrame({ chrome, width, align = "left", testID, children }: PopoverFrameProps) {
+  const frameRef = useRef<View>(null);
+  const [shiftX, setShiftX] = useState(0);
+
+  // 紧贴触发胶囊正下方展开；若靠近窗口左右边缘，自动微调水平偏移避免裁切。
+  useLayoutEffect(() => {
+    if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const node = frameRef.current as unknown as HTMLElement | null;
+    if (!node || typeof node.getBoundingClientRect !== "function") return;
+    const rect = node.getBoundingClientRect();
+    const pad = 12;
+    let delta = 0;
+    if (rect.right > window.innerWidth - pad) delta = window.innerWidth - pad - rect.right;
+    if (rect.left + delta < pad) delta += pad - (rect.left + delta);
+    if (delta !== 0) setShiftX(Math.round(delta));
+  }, [width, align]);
+
   const boxStyle: ViewStyle = {
+    position: "absolute",
+    top: 32,
+    ...(align === "right" ? { right: 0 } : { left: 0 }),
     width,
-    maxWidth: "100%",
-    alignSelf: align === "right" ? "flex-end" : "flex-start",
+    zIndex: 60,
+    ...(shiftX ? { transform: [{ translateX: shiftX }] } : null),
     borderRadius: MENU.radius,
     backgroundColor: chrome.background,
     ...floatEdge(chrome.edge, chrome.shadow),
-    elevation: 10,
+    elevation: 12,
     overflow: "hidden",
   };
-  return <View testID={testID} style={boxStyle}>{children}</View>;
+  return <View ref={frameRef} collapsable={false} testID={testID} style={boxStyle}>{children}</View>;
 }
 
 function PopoverSearch({ value, onChange, placeholder, colors, chrome, testID }: {
@@ -382,6 +402,65 @@ export function SimpleOptionPopover({ testID, options, value, theme, chrome, onS
         ))}
       </ScrollView>
     </PopoverFrame>
+  );
+}
+
+/** 悬浮框内待发送图片的紧凑缩略图条，每张支持单点移除。 */
+export function ComposerImageStrip({ images, saving, zh, colors, chrome, onRemove }: {
+  images: readonly ComposerImageAttachment[];
+  saving: boolean;
+  zh: boolean;
+  colors: PluginTheme["colors"];
+  chrome: MenuChrome;
+  onRemove(id: string): void;
+}) {
+  return (
+    <ScrollView
+      testID="quick-composer-images"
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ flexDirection: "row", gap: 8, paddingTop: 2 }}
+    >
+      {images.map((item) => (
+        <View key={item.id} testID={`composer-image-${item.id}`} style={{ position: "relative" }}>
+          <Image
+            source={{ uri: item.previewUri }}
+            accessibilityLabel={item.name}
+            style={{
+              width: 56,
+              height: 56,
+              borderRadius: 8,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: chrome.border,
+              backgroundColor: colors.surface1,
+            }}
+          />
+          <Pressable
+            testID={`composer-image-remove-${item.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={zh ? `移除图片 ${item.name}` : `Remove ${item.name}`}
+            disabled={saving}
+            onPress={() => onRemove(item.id)}
+            style={{
+              position: "absolute",
+              top: -5,
+              right: -5,
+              width: 18,
+              height: 18,
+              borderRadius: 9,
+              backgroundColor: colors.surface2,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: chrome.border,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Icon name="X" size={11} color={colors.foreground} />
+          </Pressable>
+        </View>
+      ))}
+    </ScrollView>
   );
 }
 

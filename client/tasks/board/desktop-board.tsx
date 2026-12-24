@@ -29,7 +29,7 @@ import { LANES, boardKeyReducer, clampFocus, boardLaneLayout, type BoardFocus, t
 import { BoardNavigationHandlers, hostOwnsNavigation, isBoardMoveKey, useBoardNavigationReady } from "./navigation-shortcuts";
 import { menuChrome } from "../../ui/menu/menu-model";
 import { NewConversationPicker } from "../../plus/new-conversation-picker";
-import { NEW_CONVERSATION_SHORTCUT_HINT, NewConversationShortcutHandler } from "../../plus/new-conversation-shortcut";
+import { newConversationShortcutHint, NewConversationShortcutHandler } from "../../plus/new-conversation-shortcut";
 import { DetailsSidebar } from "./details-sidebar";
 import { selectedCard, selectionReady, useSelectionGone } from "./selected-card";
 import { SidebarFileBleed } from "../../details/file-preview";
@@ -2067,7 +2067,7 @@ function DesktopLaneView(props: DesktopLaneProps) {
         ) : null}
         {props.onCreate ? (
           <HoverPressable hoverTheme={theme} testID="lane-new-conversation" accessibilityRole="button"
-            accessibilityLabel={`${strings.newConversation} (${NEW_CONVERSATION_SHORTCUT_HINT})`} {...tipProps(`${strings.newConversation} (${NEW_CONVERSATION_SHORTCUT_HINT})`)} onPress={props.onCreate}
+            accessibilityLabel={`${strings.newConversation} (${newConversationShortcutHint(board.language)})`} {...tipProps(`${strings.newConversation} (${newConversationShortcutHint(board.language)})`)} onPress={props.onCreate}
             style={(hovered, pressed) => ({
               flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, minHeight: 26, borderRadius: 6,
               backgroundColor: hovered || pressed ? colors.surface2 : "transparent",
