@@ -6,6 +6,7 @@ import type { ComposerImageAttachment } from "./composer-images";
 import { floatEdge } from "../ui/edge";
 import { MENU, type MenuChrome } from "../ui/menu/menu-model";
 import { BrandMark, ProjectIcon, StatusIcon, type TaskTokens } from "../tasks/cards";
+import { tipProps } from "../tasks/cards/card-hints";
 import { SpinnerRing } from "../tasks/cards/status-icon";
 import { LANE_STATUS } from "../tasks/model";
 import { HOST_FONT as F, TaskText as Text, taskControlHeight, useTasksFontScale } from "../tasks/typography";
@@ -22,6 +23,54 @@ import {
 } from "./new-conversation-logic";
 
 export type ComposerMenu = "project" | "workspace" | "model" | "thinking" | "mode" | "continue";
+
+/** 胶囊按钮及其锚定弹层：弹层直接挂在胶囊容器下，始终精准对齐对应按钮。 */
+export function BannerPill({ testID, leading, label, active, disabled, tip, onPress, colors, popover }: {
+  testID: string;
+  leading?: React.ReactNode;
+  label: string;
+  active?: boolean;
+  disabled?: boolean;
+  tip?: string;
+  onPress(): void;
+  colors: PluginTheme["colors"];
+  popover?: React.ReactNode;
+}) {
+  const [hovered, setHovered] = useState(false);
+  return (
+    <View testID={`${testID}-anchor`} style={{ position: "relative", zIndex: active ? 50 : 1 }}>
+      <Pressable
+        testID={testID}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: active, disabled }}
+        disabled={disabled}
+        {...tipProps(active ? undefined : tip)}
+        onHoverIn={() => setHovered(true)}
+        onHoverOut={() => setHovered(false)}
+        onPress={onPress}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          height: 26,
+          paddingHorizontal: 8,
+          borderRadius: 6,
+          backgroundColor: active || hovered ? colors.surface2 : "transparent",
+          opacity: disabled ? 0.5 : 1,
+          maxWidth: 210,
+          ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null),
+        }}
+      >
+        {leading}
+        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: F.sm, color: active ? colors.foreground : colors.foregroundMuted, fontWeight: active ? "500" : "400" }}>
+          {label}
+        </Text>
+        <Icon name="ChevronDown" size={11} color={colors.foregroundMuted} />
+      </Pressable>
+      {popover}
+    </View>
+  );
+}
 
 interface PopoverFrameProps {
   chrome: MenuChrome;

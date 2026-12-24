@@ -12,7 +12,23 @@ import { chatTarget, DetailChat } from "../../client/tasks/cards/detail-chat";
 import { taskTokens } from "../../client/tasks/cards/tokens";
 import { sampleCards } from "../../client/tasks/sample-cards";
 
+const rpcHandlers = new Map<string, (input: unknown) => unknown>();
+const rpcCallers = new Map<string, (input: unknown) => Promise<unknown>>();
+
 vi.mock("react-native", () => import("../../test/unit/helpers/rn-mock"));
+vi.mock("@getpaseo/plugin/client", () => ({
+  useRpc: (rpc: { name: string }) => {
+    let caller = rpcCallers.get(rpc.name);
+    if (!caller) {
+      caller = (input: unknown) => {
+        const handler = rpcHandlers.get(rpc.name);
+        return handler ? Promise.resolve(handler(input)) : Promise.resolve(undefined);
+      };
+      rpcCallers.set(rpc.name, caller);
+    }
+    return caller;
+  },
+}));
 vi.mock("@getpaseo/plugin/client/ui", async () => {
   const native = await import("../../test/unit/helpers/rn-mock");
   return {
@@ -30,6 +46,7 @@ const theme = { colors: {
 let renderer: TestRenderer.ReactTestRenderer;
 
 beforeEach(() => {
+  rpcHandlers.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("__rnMockOS", "web");
 });
@@ -371,4 +388,116 @@ it("加载可用 Agent 时等待懒加载并兜底 listAvailable，跳过已停�
     } as never,
   });
   expect(fallback).toEqual([{ provider: "pi", label: "Pi", models: undefined, modes: undefined }]);
+});
+
+it("悬浮框支持 @ 文件补全、/ 命令技能补全，以及接续对话实时命令和键盘操作", async () => {
+  vi.useFakeTimers();
+  const listeners = new Set<(event: KeyboardEvent) => void>();
+  vi.stubGlobal("document", {
+    addEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.add(fn),
+    removeEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.delete(fn),
+  });
+
+  const fileRpc = vi.fn(() => ({
+    files: [
+      { path: "client/plus/new-conversation-picker.tsx", kind: "file" },
+      { path: "client/plus", kind: "dir" },
+    ],
+  }));
+  const commandsRpc = vi.fn(() => ({
+    commands: [
+      { name: "review", description: "代码审查", argumentHint: "[file]", kind: "command" },
+      { name: "plan", description: "制定实施计划", argumentHint: "", kind: "skill" },
+    ],
+  }));
+  rpcHandlers.set("plus.composer.files", fileRpc);
+  rpcHandlers.set("plus.composer.commands", commandsRpc);
+
+  const liveCommands = vi.fn().mockResolvedValue({
+    commands: [{ name: "compact", description: "压缩上下文", kind: "command" }],
+  });
+  const doneCard = sampleCards().find((item) => item.lane === "done")!;
+  const board = {
+    hostId: "local-ac", hosts: { options: [] }, language: "zh",
+    params: { workspaceIds: [], providers: [] },
+    tasks: {
+      lanes: emptyLanes({ done: [doneCard] }),
+      workspaces: [{ id: "ws-ac", projectId: "p1", projectName: "Demo", name: "main", projectPath: "/tmp/demo" }],
+    },
+    paseo: {
+      projects: { list: async () => ({ projects: [
+        { projectId: "p1", projectDisplayName: "Demo", projectRootPath: "/tmp/demo", projectKind: "git" },
+      ] }) },
+      providers: {
+        snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "available", label: "Codex" }] }),
+        listModels: async () => ({ models: [{ id: "m1", isDefault: true }] }),
+        listModes: async () => ({ modes: [] }),
+      },
+      agents: { ref: (id: string) => ({ id, commands: liveCommands, send: vi.fn() }) },
+      workspaces: { ref: vi.fn() },
+    },
+  } as unknown as BoardController;
+
+  const onClose = vi.fn();
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <NewConversationPicker board={board} theme={theme} onClose={onClose} onCreated={vi.fn()} onContinue={vi.fn()} />,
+    );
+  });
+
+  // 1) 输入 @ 触发文件补全并点击插入
+  await act(async () => {
+    host("quick-composer-input").props.onChangeText("帮我看下 @pick");
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(100);
+    await Promise.resolve();
+  });
+  expect(fileRpc).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "ws-ac", query: "pick" }));
+  expect(maybeHost("composer-autocomplete-mention")).toBeDefined();
+
+  await act(async () => {
+    host("autocomplete-file-client/plus/new-conversation-picker.tsx").props.onPress();
+  });
+  expect(host("quick-composer-input").props.value).toBe("帮我看下 @client/plus/new-conversation-picker.tsx ");
+  expect(maybeHost("composer-autocomplete-mention")).toBeUndefined();
+
+  // 2) 输入 / 触发命令技能补全，支持键盘方向键 + Tab 插入，Esc 只关补全不关悬浮框
+  await act(async () => {
+    host("quick-composer-input").props.onChangeText("/");
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(commandsRpc).toHaveBeenCalledWith(expect.objectContaining({ provider: "codex", workspaceId: "ws-ac" }));
+  expect(maybeHost("composer-autocomplete-slash")).toBeDefined();
+
+  const fireKey = (key: string) => {
+    const event = {
+      key, shiftKey: false, repeat: false, isComposing: false, keyCode: 0,
+      preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    for (const fn of listeners) fn(event);
+    return event;
+  };
+
+  // Esc 先关闭补全菜单，不关闭整个悬浮框
+  await act(async () => { fireKey("Escape"); });
+  expect(maybeHost("composer-autocomplete-slash")).toBeUndefined();
+  expect(onClose).not.toHaveBeenCalled();
+
+  // 重新输入 / 并用 ArrowDown + Tab 选中第二项 `/plan`
+  await act(async () => { host("quick-composer-input").props.onChangeText(""); });
+  await act(async () => { host("quick-composer-input").props.onChangeText("/"); });
+  await act(async () => { fireKey("ArrowDown"); });
+  await act(async () => { fireKey("Tab"); });
+  expect(host("quick-composer-input").props.value).toBe("/plan ");
+
+  // 3) 切到「接续之前对话」后优先走宿主实时 agent.commands()
+  await act(async () => { host("banner-continue-pill").props.onPress(); });
+  await act(async () => { host(`continue-chat-${doneCard.id}`).props.onPress(); });
+  await act(async () => { host("quick-composer-input").props.onChangeText("/comp"); });
+  await act(async () => { await Promise.resolve(); });
+  expect(liveCommands).toHaveBeenCalledOnce();
+  expect(maybeHost("autocomplete-cmd-compact")).toBeDefined();
 });

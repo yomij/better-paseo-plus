@@ -41,6 +41,7 @@ import { MARK_BITMAPS } from "./server/mark-bitmaps";
 import { writePerfDump } from "./server/perf-dump";
 import { workspaceApi } from "./server/tasks/provider-subagents";
 import { registerTasksServer } from "./server/tasks/register";
+import { registerComposerAutocompleteServer } from "./server/plus/composer-autocomplete";
 import { registerTimelineTranslation } from "./server/translation/service";
 import { registerTurnUsageServer } from "./server/turn-usage";
 import { launches } from "./server/open-path";
@@ -296,6 +297,8 @@ export default function contribute(hostContext: PluginServerContext) {
   });
   // The Tasks board's settings and its stop RPCs.
   const stopTasksServer = registerTasksServer(server);
+  // 悬浮快速输入框的 `@` 文件补全与 `/` 命令技能查询 RPC。
+  registerComposerAutocompleteServer(server);
   // Timeline translation RPCs and settings.
   registerTimelineTranslation(server);
   // Each turn's token usage, kept on disk for the turn details.

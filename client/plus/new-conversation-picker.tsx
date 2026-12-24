@@ -23,6 +23,7 @@ import {
   readImageFiles,
   type ComposerImageAttachment,
 } from "./composer-images";
+import { ComposerAutocompleteMenu, useComposerAutocomplete } from "./composer-autocomplete-menu";
 import {
   NEW_DIR_WORKSPACE,
   NEW_WORKTREE_WORKSPACE,
@@ -46,6 +47,7 @@ import {
   type SavedNewConversationSelection,
 } from "./new-conversation-logic";
 import {
+  BannerPill,
   ComposerImageStrip,
   ContinuePopover,
   ModelPopover,
@@ -78,54 +80,6 @@ const entranceStyle = StyleSheet.create({
 
 const NOOP_ICON_REQUEST = () => {};
 
-/** 胶囊按钮及其锚定弹层：弹层直接挂在胶囊容器下，始终精准对齐对应按钮。 */
-function BannerPill({ testID, leading, label, active, disabled, tip, onPress, colors, popover }: {
-  testID: string;
-  leading?: React.ReactNode;
-  label: string;
-  active?: boolean;
-  disabled?: boolean;
-  tip?: string;
-  onPress(): void;
-  colors: PluginTheme["colors"];
-  popover?: React.ReactNode;
-}) {
-  const [hovered, setHovered] = useState(false);
-  return (
-    <View testID={`${testID}-anchor`} style={{ position: "relative", zIndex: active ? 50 : 1 }}>
-      <Pressable
-        testID={testID}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: active, disabled }}
-        disabled={disabled}
-        {...tipProps(active ? undefined : tip)}
-        onHoverIn={() => setHovered(true)}
-        onHoverOut={() => setHovered(false)}
-        onPress={onPress}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 5,
-          height: 26,
-          paddingHorizontal: 8,
-          borderRadius: 6,
-          backgroundColor: active || hovered ? colors.surface2 : "transparent",
-          opacity: disabled ? 0.5 : 1,
-          maxWidth: 210,
-          ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null),
-        }}
-      >
-        {leading}
-        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: F.sm, color: active ? colors.foreground : colors.foregroundMuted, fontWeight: active ? "500" : "400" }}>
-          {label}
-        </Text>
-        <Icon name="ChevronDown" size={11} color={colors.foregroundMuted} />
-      </Pressable>
-      {popover}
-    </View>
-  );
-}
-
 /**
  * 居中悬浮的极简快速对话入口：
  * - 上半区：大圆角输入框 + 图片粘贴/拖拽/选图缩略图 + 内嵌模型/思考/权限胶囊 + 圆形发送按钮；
@@ -141,6 +95,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
   const api = cardApi(board.paseo, undefined);
 
   const [prompt, setPrompt] = useState("");
+  const [cursor, setCursor] = useState(0);
   const [images, setImages] = useState<ComposerImageAttachment[]>([]);
   const [draggingImages, setDraggingImages] = useState(false);
   const [menu, setMenu] = useState<ComposerMenu | null>(null);
@@ -506,14 +461,53 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
     modeId, modes, board.hostId, zh, onCreated,
   ]);
 
-  const latestKeyRef = useRef({ menu, tryClose, submit });
-  latestKeyRef.current = { menu, tryClose, submit };
+  const applyCompletion = useCallback((nextText: string, nextCursor: number) => {
+    setPrompt(nextText);
+    setCursor(nextCursor);
+    if (error) setError("");
+    if (Platform.OS === "web") {
+      const syncSelection = () => {
+        const element = inputRef.current as unknown as HTMLTextAreaElement | null;
+        element?.focus?.();
+        element?.setSelectionRange?.(nextCursor, nextCursor);
+      };
+      if (typeof requestAnimationFrame === "function") requestAnimationFrame(syncSelection);
+      else setTimeout(syncSelection, 0);
+    }
+  }, [error]);
+
+  const autocomplete = useComposerAutocomplete({
+    api,
+    text: prompt,
+    cursor,
+    workspaceId: continueTarget
+      ? (continueTarget.card.location.workspaceId ?? undefined)
+      : (activeWorkspaceTarget && !activeWorkspaceTarget.startsWith("__") ? activeWorkspaceTarget : undefined),
+    projectId: continueTarget
+      ? (continueTarget.projectId ?? undefined)
+      : (activeProject?.projectId ?? undefined),
+    cwd: continueTarget
+      ? (continueTarget.card.location.cwd ?? undefined)
+      : (activeProject?.projectPath ?? undefined),
+    agentId: continueTarget?.id,
+    provider: continueTarget ? continueTarget.card.provider : activeProvider,
+    model: continueTarget ? (continueTarget.card.model ?? undefined) : activeModel?.id,
+    modeId: modeId || undefined,
+    thinkingOptionId: thinkingId || undefined,
+    disabled: saving || menu !== null,
+    onApply: applyCompletion,
+  });
+
+  const latestKeyRef = useRef({ menu, tryClose, submit, autocompleteKeyDown: autocomplete.handleKeyDown });
+  latestKeyRef.current = { menu, tryClose, submit, autocompleteKeyDown: autocomplete.handleKeyDown };
 
   useEffect(() => {
     if (Platform.OS !== "web" || typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       const now = latestKeyRef.current;
+      // 补全菜单展开时优先处理方向键、Tab/Enter 插入与 Esc 关闭补全。
+      if (now.autocompleteKeyDown(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -626,36 +620,59 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
           </View>
         ) : null}
 
-        {/* 主对话输入框区：支持图片缩略图预览 + 内嵌控制胶囊（弹出层向上层叠在 Banner 之上） */}
-        <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, gap: 10, zIndex: topMenuOpen ? 35 : 20 }}>
+        {/* 主对话输入框区：支持图片缩略图、@文件与 /命令补全，以及内嵌控制胶囊 */}
+        <View style={{ paddingHorizontal: 16, paddingTop: 14, paddingBottom: 10, gap: 10, zIndex: topMenuOpen || autocomplete.open ? 45 : 20 }}>
           {images.length > 0 ? (
             <ComposerImageStrip images={images} saving={saving} zh={zh} colors={colors} chrome={chrome} onRemove={(id) => setImages((current) => current.filter((img) => img.id !== id))} />
           ) : null}
 
-          <TextInput
-            ref={inputRef}
-            testID="quick-composer-input"
-            multiline
-            value={prompt}
-            onChangeText={(value) => { setPrompt(value); if (error) setError(""); }}
-            editable={!saving}
-            autoFocus={Platform.OS === "web"}
-            placeholder={continueTarget
-              ? (zh ? "输入消息或粘贴图片继续对话，回车发送（留空回车直接打开）…" : "Send a message or paste an image (Enter to send or open)…")
-              : (zh ? "给智能体发消息或粘贴/拖入图片，回车直接开始新对话…" : "Message an agent or paste/drop an image, Enter to start…")}
-            placeholderTextColor={colors.foregroundMuted}
-            accessibilityLabel={zh ? "输入对话消息" : "Message input"}
-            style={{
-              minHeight: taskControlHeight(64, scale),
-              maxHeight: 200,
-              padding: 0,
-              fontSize: Math.round((F.base + 1) * scale),
-              lineHeight: Math.round((HOST_LINE.base + 2) * scale),
-              color: colors.foreground,
-              textAlignVertical: "top",
-              ...(Platform.OS === "web" ? ({ outlineStyle: "none", resize: "none" } as object) : null),
-            }}
-          />
+          <View style={{ position: "relative", zIndex: autocomplete.open ? 60 : 1 }}>
+            <TextInput
+              ref={inputRef}
+              testID="quick-composer-input"
+              multiline
+              value={prompt}
+              onChangeText={(value) => {
+                setPrompt(value);
+                const el = Platform.OS === "web" ? (inputRef.current as unknown as HTMLTextAreaElement | null) : null;
+                setCursor(typeof el?.selectionStart === "number" ? el.selectionStart : value.length);
+                if (error) setError("");
+              }}
+              onSelectionChange={(event) => {
+                const pos = event.nativeEvent?.selection?.end;
+                if (typeof pos === "number") setCursor(pos);
+              }}
+              editable={!saving}
+              autoFocus={Platform.OS === "web"}
+              placeholder={continueTarget
+                ? (zh ? "输入消息、@files、/commands 或粘贴图片继续对话…" : "Send a follow-up (@files, /commands, or paste images)…")
+                : (zh ? "给智能体发消息，支持 @files、/commands 和粘贴图片，回车开始…" : "Message an agent (@files, /commands, or paste images), Enter to start…")}
+              placeholderTextColor={colors.foregroundMuted}
+              accessibilityLabel={zh ? "输入对话消息" : "Message input"}
+              style={{
+                minHeight: taskControlHeight(64, scale),
+                maxHeight: 200,
+                padding: 0,
+                fontSize: Math.round((F.base + 1) * scale),
+                lineHeight: Math.round((HOST_LINE.base + 2) * scale),
+                color: colors.foreground,
+                textAlignVertical: "top",
+                ...(Platform.OS === "web" ? ({ outlineStyle: "none", resize: "none" } as object) : null),
+              }}
+            />
+            <ComposerAutocompleteMenu
+              open={autocomplete.open}
+              trigger={autocomplete.trigger}
+              entries={autocomplete.entries}
+              loading={autocomplete.loading}
+              activeIndex={autocomplete.activeIndex}
+              onHover={autocomplete.setActiveIndex}
+              onSelect={autocomplete.selectEntry}
+              zh={zh}
+              theme={theme}
+              chrome={chrome}
+            />
+          </View>
 
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, zIndex: topMenuOpen ? 40 : 1 }}>
             <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
