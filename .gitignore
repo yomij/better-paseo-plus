@@ -10,6 +10,7 @@ dist/
 .showcase/replay.js
 .showcase/out/
 .agents/
+.idea/
 
 # Benchmark archive. Reports, tools and raw samples stay on disk for local runs.
 docs/bench/
