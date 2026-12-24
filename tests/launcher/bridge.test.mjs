@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkEndpoint } from "../../launcher/bridge/local-client.mjs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { checkEndpoint, daemonEnvironment, resolveEndpoint } from "../../launcher/bridge/local-client.mjs";
 import { execute, parseRequest } from "../../launcher/bridge/requests.mjs";
 
 const first = { id: "w", workspaceDirectory: "/fixture", projectDisplayName: "项目", name: "主目录" };
@@ -209,4 +211,66 @@ test("锁定 SDK + 假守护进程：工作区与含斜线的模型名、首条�
   } finally {
     await api.dispose();
   }
+});
+
+test("登录启动不依赖 shell：只传 HOME 和固定 PATH，覆盖编译用 Node 与 pnpm 命令", () => {
+  const env = daemonEnvironment();
+  assert.deepEqual(Object.keys(env).sort(), ["HOME", "PATH"]);
+  assert.equal(env.HOME, homedir());
+  const paths = env.PATH.split(":");
+  assert.ok(paths.includes(dirname(process.execPath)));
+  assert.ok(paths.includes(join(homedir(), "Library/pnpm/bin")));
+  assert.equal(paths.includes(""), false);
+});
+
+const stopped = { localDaemon: "stopped", pid: null };
+const running = { localDaemon: "running", connectedDaemon: "reachable", ownerEndpoint: "/fixture/socket" };
+
+// 只模拟自带 CLI，校验具体命令、等待顺序和启动次数；不启动开发机上的后台服务。
+function localProbe(...states) {
+  const calls = [];
+  async function cli(args, timeout) {
+    calls.push(args[0]);
+    if (args[0] === "daemon") {
+      calls.push(...args.slice(1), timeout);
+      return {};
+    }
+    assert.deepEqual(args, ["status", "--json"]);
+    return states.shift();
+  }
+  return { calls, read: (op = "list", enabled = true) => resolveEndpoint(op, enabled, cli, async () => calls.push("pause")) };
+}
+
+test("冷启动仅一次，等待可连接；已在运行的服务复用原端点", async () => {
+  const cold = localProbe(stopped, { localDaemon: "not_ready" }, { ...running, connectedDaemon: "unreachable" }, running);
+  assert.equal(await cold.read(), running.ownerEndpoint);
+  assert.deepEqual(cold.calls, ["status", "daemon", "start", "--timeout", "15", "--json", 17000, "status", "pause", "status", "pause", "status"]);
+  for (const state of [running, { localDaemon: "not_ready" }]) {
+    const warm = localProbe(state, running);
+    assert.equal(await warm.read(), running.ownerEndpoint);
+    assert.equal(warm.calls.includes("daemon"), false);
+  }
+});
+
+test("只读检查、补全、发送、状态异常或已有进程均不启动服务", async () => {
+  for (const [op, enabled, state] of [
+    ["list", false, stopped], ["catalog", true, stopped], ["suggest", true, stopped], ["send", true, stopped],
+    ["list", true, {}], ["list", true, { ...stopped, pid: 1 }], ["list", true, { ...running, connectedDaemon: "auth_failed" }],
+  ]) {
+    const probe = localProbe(state);
+    await probe.read(op, enabled);
+    assert.deepEqual(probe.calls, ["status"]);
+  }
+});
+
+test("启动失败提示重试，不重复启动；与桌面版并发时重新检查实际连接", async () => {
+  const failed = localProbe(stopped, stopped);
+  await assert.rejects(failed.read(), /未能启动.*重试/);
+  assert.deepEqual(failed.calls, ["status", "daemon", "start", "--timeout", "15", "--json", 17000, "status"]);
+  const sequence = [stopped, running];
+  const racing = async ([action]) => {
+    if (action === "daemon") throw new Error("instance race");
+    return sequence.shift();
+  };
+  assert.equal(await resolveEndpoint("list", true, racing), running.ownerEndpoint);
 });

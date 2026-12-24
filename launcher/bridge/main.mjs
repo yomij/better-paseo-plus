@@ -11,7 +11,7 @@ async function main() {
     chunks.push(chunk);
   }
   const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  return runLocal(parseRequest(input));
+  return runLocal(parseRequest(input), process.argv[2] === "--ensure-local");
 }
 
 function respond(result) {

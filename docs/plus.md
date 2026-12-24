@@ -59,6 +59,12 @@ npm run upstream:sync
 - 菜单栏可暂停快捷键或退出。若跨应用无响应，可从菜单打开「系统设置 → 隐私与安全性 → 辅助功能」，自行决定是否允许 Better Paseo Launcher，重新启动它后再试。若已把听写等设为同一手势，需自行在系统设置中调整。不开启权限仍可点菜单使用。
 - Launcher 仅订阅修饰键变化，以系统事件计数排除组合输入；不读取其他应用的打字内容。只加载包内页面，不开网络端口，经本机 Paseo 桌面版的 Unix socket 工作。工作区、最近对话和补全只在本机读取，发送才会交给所选的 Paseo 服务商。
 
+### 登录与按需启动
+
+- 在菜单栏勾选「登录时自动启动」，以后登录 macOS 时只启动 Launcher，不弹出面板、不启动 Paseo。可随时取消；若系统要求确认，点击该菜单项前往「登录项」允许。设置以 macOS 为准。
+- 双击 Option 或点击「新建 Paseo 对话」后，优先复用本机服务。只有它明确处于停止状态时，才调用桌面版自带的 `paseo daemon start`，按现有配置在后台启动服务，不打开桌面窗口。启动中可以先打字；失败后草稿仍在，点「重试」重新连接。只重试读取，不重发消息。
+- 单独启动的后台服务不会随 Launcher 或桌面窗口关闭而退出。若要停止，先确认没有进行中的任务，再运行 `paseo daemon stop`。只读检查 `--smoke` 不会自动启动服务。
+
 ### 构建和卸载
 
 macOS 13+，Xcode Command Line Tools、Node 26、已安装至 /Applications 的 Paseo 桌面版。先按上文安装项目依赖；测试另需 Google Chrome（离线模拟面板操作，不发送真实消息）。
@@ -68,6 +74,8 @@ npm run test:launcher   # 包含 launcher:build、Swift 手势和 JS 测试
 "dist/Better Paseo Launcher.app/Contents/MacOS/Launcher" --smoke  # 本机只读：检查弹窗、焦点、工作区和模型
 npm run launcher:install
 open "$HOME/Applications/Better Paseo Launcher.app"
+# 可选：也可用已安装的程序设置登录项。只查询时用 --login-status，关闭用 --disable-login。
+"$HOME/Applications/Better Paseo Launcher.app/Contents/MacOS/Launcher" --enable-login
 ```
 
-只需构建可用 `npm run launcher:build`。安装不会修改登录项或系统权限。本地签名的独立 App 记录本机编译时 Node 的路径，不随插件升级；换电脑、移除该 Node 版本或更新 Launcher 时，应先退出并移走旧 App，再重新构建安装。卸载只需从菜单栏退出后将该 App 移到废纸篓，按需在系统设置中撤销权限；看板内的快捷键由插件版本决定。
+只需构建可用 `npm run launcher:build`。安装不会修改登录项或系统权限。本地签名的独立 App 记录本机编译时 Node 的路径，不随插件升级；换电脑、移除该 Node 版本或更新 Launcher 时，应先退出并移走旧 App，再重新构建安装。卸载前先取消「登录时自动启动」，从菜单栏退出后将该 App 移到废纸篓，按需在系统设置中撤销权限；看板内的快捷键由插件版本决定。

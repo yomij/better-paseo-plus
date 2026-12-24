@@ -126,6 +126,7 @@ import AppKit
         }
         _ = add("新建 Paseo 对话", #selector(present))
         add("双击 Option 唤起", #selector(toggleShortcut(_:))).state = .on
+        LoginItem.shared.attach(to: menu)
         menu.addItem(.separator())
         _ = add("快捷键无响应？打开「辅助功能」…", #selector(openAccessibility))
         _ = add("退出 Plus Launcher", #selector(quit))

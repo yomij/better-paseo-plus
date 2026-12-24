@@ -179,6 +179,8 @@ function distinguish(items, key, field) {
   }
 }
 
+// 快速收起再打开时复用正在等待的启动请求。revision 仍决定哪一轮可以更新界面。
+let pendingList;
 async function refresh() {
   if (sending) return;
   const current = ++revision;
@@ -187,7 +189,8 @@ async function refresh() {
   status("正在连接本机 Paseo…");
   sync();
   try {
-    const list = await rpc({ op: "list" });
+    pendingList ??= rpc({ op: "list" }).finally(() => { pendingList = null; });
+    const list = await pendingList;
     if (current !== revision) return;
     refreshing = false;
     const previousProvider = $("provider").value;

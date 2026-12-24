@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, parseHostTarget } from "@getpaseo/client/node";
 import { execute, LauncherError } from "./requests.mjs";
 
-const status = promisify(execFile);
+const invoke = promisify(execFile);
 const cli = "/Applications/Paseo.app/Contents/Resources/bin/paseo";
 
 /** 只信任桌面版返回的当前用户 Unix socket，不回退到 listen、SSH、配对链接或 TCP。 */
@@ -26,15 +27,61 @@ export async function checkEndpoint(endpoint, stat = lstat) {
   return endpoint;
 }
 
-export async function runLocal(request) {
+// 登录项不经过交互式 shell。后台服务需要能找到本机的 Node、Codex 和 Claude，
+// 仅补充已知安装目录，不读取 shell 配置，也不把 Launcher 的其他环境变量传给服务。
+export function daemonEnvironment() {
+  const home = homedir();
+  const paths = [
+    "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname(process.execPath),
+    join(home, "Library/pnpm/bin"), join(home, "Library/pnpm"), join(home, ".local/bin"),
+    "/opt/homebrew/bin", "/usr/local/bin", dirname(cli),
+  ];
+  return { HOME: home, PATH: paths.join(":") };
+}
+
+// 使用桌面版自带的 CLI，且不从 WebView 接收任何路径、环境变量或命令参数。
+// daemon start 只启动后台服务并等待就绪，不打开桌面主窗口，也不改变持久配置。
+async function callCli(args, timeout) {
+  const { stdout } = await invoke(cli, args, {
+    cwd: "/", timeout,
+    env: args[0] === "daemon" ? daemonEnvironment() : { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
+  });
+  return JSON.parse(stdout);
+}
+
+/** 只有明确 stopped 才允许启动。若桌面端已在启动就等待它，绝不强制重启或抢占现有实例。 */
+export async function resolveEndpoint(op, ensureLocal, call = callCli, pause = delay) {
+  const status = () => call(["status", "--json"], 5000);
+  let state = await status();
+  if (!ensureLocal || op !== "list") return state.ownerEndpoint;
+
+  const deadline = performance.now() + 20000;
+  if (state.localDaemon === "stopped" && state.pid == null && state.ownerEndpoint == null) {
+    try {
+      await call(["daemon", "start", "--timeout", "15", "--json"], 17000);
+    } catch {
+      // 桌面端可能在首次探测后抢先启动；先确认实际状态，不重复发启动命令。
+    }
+    state = await status();
+    if (state.localDaemon === "stopped") {
+      throw new LauncherError("未能启动本机 Paseo 服务，请重试或打开 Paseo 桌面版。");
+    }
+  }
+  // CLI 返回成功不代表客户端已经可连接。认证失败、未知状态等不做重试。
+  while (state.localDaemon === "not_ready"
+    || (state.localDaemon === "running" && state.connectedDaemon === "unreachable")) {
+    if (performance.now() >= deadline) throw new LauncherError("Paseo 服务启动超时，请稍后重试。");
+    await pause(500);
+    state = await status();
+  }
+  return state.ownerEndpoint;
+}
+
+export async function runLocal(request, ensureLocal = false) {
   let client;
   let api;
   try {
-    // 不经 shell；只请求状态。面板不能指定可执行文件、参数、环境或主机。
-    const { stdout } = await status(cli, ["status", "--json"], {
-      timeout: 5000, cwd: "/", env: { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },
-    });
-    const socket = await checkEndpoint(JSON.parse(stdout).ownerEndpoint);
+    const socket = await checkEndpoint(await resolveEndpoint(request.op, ensureLocal));
     client = createHostClient(socket, {
       clientId: `cid_better_paseo_plus_launcher_${process.pid}`, clientType: "cli",
       connectTimeoutMs: 5000, reconnect: { enabled: false },

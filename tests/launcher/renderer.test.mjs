@@ -219,3 +219,33 @@ test("粘贴和拖入图片；发送失败保留草稿及图片，重试复用�
   assert.equal(await page.locator("#images img").count(), 0);
   assert.equal(await page.inputValue("#prompt"), "");
 });
+
+test("启动中快速收起再唤起共用一次请求，失败重试保留草稿且不自动发送", async (t) => {
+  const page = await openPanel(t);
+  await page.evaluate(() => {
+    const bridge = window.webkit.messageHandlers.paseo;
+    const original = bridge.postMessage;
+    window.starts = 0;
+    bridge.postMessage = (request) => {
+      if (request.op !== "list") return original(request);
+      window.starts++;
+      return new Promise((resolve) => { window.releaseList = resolve; });
+    };
+    window.launcherHide();
+    window.launcherShow();
+    window.launcherHide();
+    window.launcherShow();
+  });
+  assert.equal(await page.evaluate(() => window.starts), 1);
+  await page.fill("#prompt", "等服务就绪再发");
+  assert.ok(await page.isDisabled("#send"));
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => window.releaseList({ ok: false, error: "启动超时" }));
+  await page.click("#retry");
+  assert.equal(await page.evaluate(() => window.starts), 2);
+  await page.evaluate(() => window.releaseList({ ok: true, value: structuredClone(window.fixtureList) }));
+  await page.locator('body[data-ready="yes"]').waitFor();
+  assert.ok(await page.isEnabled("#send"));
+  assert.equal(await page.inputValue("#prompt"), "等服务就绪再发");
+  assert.deepEqual(await sent(page), []);
+});

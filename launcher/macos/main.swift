@@ -8,6 +8,7 @@ struct Launcher {
         signal(SIGPIPE, SIG_IGN)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        LoginItem.shared.handleCommand()
         let smoke = CommandLine.arguments.contains("--smoke")
         guard let entry = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web") else {
             fputs("Missing local composer\n", stderr)

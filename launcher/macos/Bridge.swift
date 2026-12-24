@@ -4,7 +4,7 @@ import WebKit
 /// 每次请求使用独立的本机进程，不开 HTTP 端口。消息只经 stdin/stdout 传递，
 /// 不进入进程参数、文件、shell 或日志。后台线程独立读写，避免大图堵塞管道。
 private enum LocalBridge {
-    static func run(_ input: Data, timeout: Double) -> [String: Any] {
+    static func run(_ input: Data, timeout: Double, ensureLocal: Bool) -> [String: Any] {
         let failure: [String: Any] = ["ok": false, "error": "无法连接本机 Paseo，请检查桌面端是否已启动。"]
         guard let node = Bundle.main.object(forInfoDictionaryKey: "LauncherNode") as? String,
               node.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: node),
@@ -13,7 +13,7 @@ private enum LocalBridge {
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: node)
-        process.arguments = [script.path]
+        process.arguments = ensureLocal ? [script.path, "--ensure-local"] : [script.path]
         process.currentDirectoryURL = script.deletingLastPathComponent()
         var env = ProcessInfo.processInfo.environment.filter { ["HOME", "USER", "TMPDIR", "LANG"].contains($0.key) }
         env["PATH"] = URL(fileURLWithPath: node).deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"
@@ -127,8 +127,12 @@ private enum LocalBridge {
               let input = try? JSONSerialization.data(withJSONObject: request) else {
             return replyHandler(nil, "请在面板中操作")
         }
+        // 只有实际唤起面板和点击「重试」时的工作区读取可以按需启动服务。
+        // 隐藏预加载、只读冒烟检查、补全和发送均不能触发启动，更不自动重发消息。
+        let ensureLocal = op == "list" && visible && !smoke
+        let timeout: Double = ensureLocal ? 45 : (op == "send" ? 65 : 20)
         queue.addOperation {
-            let result = LocalBridge.run(input, timeout: op == "send" ? 65 : 20)
+            let result = LocalBridge.run(input, timeout: timeout, ensureLocal: ensureLocal)
             DispatchQueue.main.async { replyHandler(result, nil) }
         }
     }
