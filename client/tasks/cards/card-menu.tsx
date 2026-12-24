@@ -17,6 +17,7 @@ import { canFocusHost, remoteCard, type TaskCard } from "../model";
 import type { CardFilterKind, CardFilterState } from "../board/filter-options";
 import { cardStrings } from "./strings";
 import { TaskRenameDialog } from "./rename-dialog";
+import { WorkspaceLabelDialog } from "../../plus/workspace-label-dialog";
 import { taskOperationIssue } from "../availability";
 import { taskIssueText } from "./availability-tag";
 import type { TaskOperation } from "../../../shared/task-availability";
@@ -29,6 +30,7 @@ export interface CardMenuActions {
   open?(): void;
   focusHost?(): void;
   rename?(): void;
+  editLabels?(): void;
   autoTitle?(): void;
   autoTitlePending?: boolean;
   autoTitleLeading?: ReactNode;
@@ -102,6 +104,7 @@ export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof card
           ? [{ key: "focus-host", label: strings.focusHost, detail: card.host.label, icon: "LocateFixed", onSelect: actions.focusHost }]
           : []),
         ...(!card.subagent && actions.rename ? [{ key: "rename", label: strings.renameTitle, icon: "Pencil", shortcut: "R", keepOpen: true, onSelect: actions.rename }] : []),
+        ...(!remoteCard(card) && card.location.workspaceId && actions.editLabels ? [{ key: "edit-labels", label: strings.editLabels, icon: "Tag", shortcut: "M", keepOpen: true, onSelect: actions.editLabels }] : []),
         ...(!card.subagent && actions.autoTitle ? [{ key: "auto-title", label: actions.autoTitlePending ? strings.autoTitlePending : strings.autoTitle, icon: "Sparkles", shortcut: "T", leading: actions.autoTitleLeading, disabled: actions.autoTitlePending, onSelect: actions.autoTitle }] : []),
         ...(actions.openParent ? [{ key: "open-parent", label: strings.openParent, icon: "CornerLeftUp", shortcut: "O", onSelect: actions.openParent }] : []),
         ...(actions.revealParent ? [{ key: "reveal-parent", label: strings.revealParentCard, icon: "LocateFixed", shortcut: "B", onSelect: actions.revealParent }] : []),
@@ -229,7 +232,16 @@ export function CardContextMenu(props: {
     ]);
   };
   const [editing, setEditing] = useState(false);
-  const sections = cardMenuSections(props.card, props.strings, { ...props.actions, copy, deleteEmpty, rename: () => setEditing(true), iconColor: props.actions.iconColor ?? props.theme.colors.foregroundMuted });
+  const [editingLabels, setEditingLabels] = useState(false);
+  const canEditLabels = !remoteCard(props.card) && Boolean(props.card.location.workspaceId);
+  const sections = cardMenuSections(props.card, props.strings, {
+    ...props.actions,
+    copy,
+    deleteEmpty,
+    rename: () => setEditing(true),
+    editLabels: canEditLabels ? () => setEditingLabels(true) : undefined,
+    iconColor: props.actions.iconColor ?? props.theme.colors.foregroundMuted,
+  });
   const scale = useTasksFontScale();
   // Read once, on the menu's first render: what the key did is not redone when the card changes.
   const [shortcut] = useState(() => (props.shortcut ? cardMenuShortcut(sections, props.shortcut) : null));
@@ -244,12 +256,24 @@ export function CardContextMenu(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   if (shortcut && shortcut.kind === "none") return null;
-  if (shortcut && shortcut.kind === "select" && !editing) return null;
+  if (shortcut && shortcut.kind === "select" && !editing && !editingLabels) return null;
   if (editing) {
     return <TaskRenameDialog agentId={props.card.id} title={props.card.title} strings={props.strings} theme={props.theme} onClose={props.onClose}
       blockedReason={taskOperationIssue(props.card, "rename") ? taskIssueText(taskOperationIssue(props.card, "rename")!, props.strings === cardStrings("en") ? "en" : "zh") : undefined}
       autoTitleBlockedReason={taskOperationIssue(props.card, "autoTitle") ? taskIssueText(taskOperationIssue(props.card, "autoTitle")!, props.strings === cardStrings("en") ? "en" : "zh") : undefined}
       canAutoTitle={Boolean(props.actions.autoTitle)} autoTitlePending={props.actions.autoTitlePending} />;
+  }
+  if (editingLabels && props.card.location.workspaceId) {
+    return (
+      <WorkspaceLabelDialog
+        workspaceId={props.card.location.workspaceId}
+        workspaceName={props.card.location.workspaceTitle ?? props.card.location.workspaceName}
+        initialLabels={props.card.labels.map((label) => label.name)}
+        language={props.strings === cardStrings("en") ? "en" : "zh"}
+        theme={props.theme}
+        onClose={props.onClose}
+      />
+    );
   }
   if (point) {
     return <PointMenu point={point} sections={sections} theme={props.theme} width={CARD_MENU_WIDTH} submenuWidth={SUBMENU_WIDTH} initialKey={shortcut?.kind === "submenu" ? props.shortcut : undefined}

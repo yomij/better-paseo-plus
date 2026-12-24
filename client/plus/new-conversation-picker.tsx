@@ -56,6 +56,7 @@ import {
   WorkspacePopover,
   type ComposerMenu,
 } from "./quick-composer-popovers";
+import { QuickComposerLabelsPill, useQuickComposerLabels } from "./quick-composer-labels";
 
 export interface NewConversationPickerProps {
   board: BoardController;
@@ -250,6 +251,15 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
 
   const activeProviderEntry = readyProviders.find((item) => item.provider === activeProvider);
 
+  const labelTargetWorkspaceId = continueTarget
+    ? (continueTarget.card.location.workspaceId ?? null)
+    : (activeWorkspaceTarget && !activeWorkspaceTarget.startsWith("__") ? activeWorkspaceTarget : null);
+  const composerLabels = useQuickComposerLabels({
+    paseo: board.paseo,
+    boardLabels: board.tasks.labels,
+    existingWorkspaceId: labelTargetWorkspaceId,
+  });
+
   useEffect(() => {
     if (!activeProvider) return;
     let cancelled = false;
@@ -315,6 +325,9 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
 
     if (continueTarget) {
       if (!text && !imagePayloads) {
+        if (continueTarget.card.location.workspaceId) {
+          await composerLabels.applyToWorkspace(continueTarget.card.location.workspaceId, false);
+        }
         onContinue?.(continueTarget.card);
         onClose();
         return;
@@ -324,6 +337,9 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
       setError("");
       try {
         await sendFollowUpMessage(api, continueTarget.card, text, imagePayloads);
+        if (continueTarget.card.location.workspaceId) {
+          await composerLabels.applyToWorkspace(continueTarget.card.location.workspaceId, false);
+        }
         if (mounted.current) {
           onContinue?.(continueTarget.card);
           onClose();
@@ -438,6 +454,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
         idempotencyKey: nextRequestKey(agentAttempt, [targetWorkspaceId, config, text, imageAttemptSignature(images)]),
       });
       agentAttempt.current = null;
+      await composerLabels.applyToWorkspace(targetWorkspaceId, isNewDir || isNewWorktree);
       await writeSavedSelection(board.hostId, {
         provider: chosenProvider,
         model: chosenModel.id,
@@ -458,7 +475,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
     prompt, images, continueTarget, onContinue, onClose, api, activeProject, activeWorkspaceTarget,
     newWorkspaceName, createdWorkspace, readyProviders, saved, providersLoading, providerOverride,
     selected, filterProvider, boardState, activeProvider, models, modelOverride, thinkingId,
-    modeId, modes, board.hostId, zh, onCreated,
+    modeId, modes, board.hostId, zh, onCreated, composerLabels,
   ]);
 
   const applyCompletion = useCallback((nextText: string, nextCursor: number) => {
@@ -552,7 +569,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
   const hasContent = Boolean(prompt.trim()) || images.length > 0;
   const canSubmit = !saving && (Boolean(continueTarget) || (Boolean(activeProject) && Boolean(activeWorkspaceTarget)));
   const topMenuOpen = menu === "model" || menu === "thinking" || menu === "mode";
-  const bannerMenuOpen = menu === "project" || menu === "workspace" || menu === "continue";
+  const bannerMenuOpen = menu === "project" || menu === "workspace" || menu === "labels" || menu === "continue";
   const backdropColor = tokens.isDark ? "rgba(0, 0, 0, 0.48)" : "rgba(0, 0, 0, 0.22)";
   const entrance = Platform.OS === "web" && !reducedMotion ? entranceStyle : null;
 
@@ -918,6 +935,20 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
                     }}
                   />
                 ) : null}
+              />
+            ) : null}
+            {(activeProject || continueTarget?.card.location.workspaceId) ? (
+              <QuickComposerLabelsPill
+                catalog={composerLabels.catalog}
+                selected={composerLabels.selected}
+                open={menu === "labels"}
+                disabled={saving}
+                zh={zh}
+                theme={theme}
+                chrome={chrome}
+                onPress={() => toggleMenu("labels")}
+                onToggle={composerLabels.toggle}
+                onCreateAndSelect={composerLabels.createAndSelect}
               />
             ) : null}
           </View>

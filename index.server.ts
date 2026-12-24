@@ -42,6 +42,7 @@ import { writePerfDump } from "./server/perf-dump";
 import { workspaceApi } from "./server/tasks/provider-subagents";
 import { registerTasksServer } from "./server/tasks/register";
 import { registerComposerAutocompleteServer } from "./server/plus/composer-autocomplete";
+import { registerWorkspaceLabelsServer } from "./server/plus/workspace-labels";
 import { registerTimelineTranslation } from "./server/translation/service";
 import { registerTurnUsageServer } from "./server/turn-usage";
 import { launches } from "./server/open-path";
@@ -299,6 +300,8 @@ export default function contribute(hostContext: PluginServerContext) {
   const stopTasksServer = registerTasksServer(server);
   // 悬浮快速输入框的 `@` 文件补全与 `/` 命令技能查询 RPC。
   registerComposerAutocompleteServer(server);
+  // Plus 工作区标签的贴标、改名改色与删除 RPC（同步 Paseo 原生标签）。
+  registerWorkspaceLabelsServer(server);
   // Timeline translation RPCs and settings.
   registerTimelineTranslation(server);
   // Each turn's token usage, kept on disk for the turn details.

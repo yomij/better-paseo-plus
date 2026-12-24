@@ -1494,7 +1494,14 @@ interface TaskStore {
   refreshMarks(): Promise<boolean>;
   openedAgent(id: string): void;
   requestProjectIcon(projectId: string): void;
+  workspaceLabels(workspaceId: string): string[];
+  syncWorkspaceLabels(change: WorkspaceLabelStoreChange): void;
 }
+
+export type WorkspaceLabelStoreChange =
+  | { kind: "set"; workspaceId: string; workspaceLabels: string[]; label?: LabelDefinition | null }
+  | { kind: "update"; previousName: string; label: LabelDefinition }
+  | { kind: "delete"; name: string };
 
 const stores = new WeakMap<PaseoApi, TaskStore>();
 /** Daemons of other hosts (`getPaseoClient`), read for the all-hosts board without this plugin's server. */
@@ -6271,6 +6278,49 @@ function createStore(api: PaseoApi): TaskStore {
     held.release();
   }
 
+  function workspaceLabels(workspaceId: string): string[] {
+    const ws = workspaces.get(workspaceId);
+    return Array.isArray(ws?.labels) ? [...ws.labels] : [];
+  }
+
+  function syncWorkspaceLabels(change: WorkspaceLabelStoreChange) {
+    if (change.kind === "set") {
+      if (change.label) {
+        const pair = labelEntryFor(change.label);
+        if (pair) colorNames.set(pair[0], pair[1]);
+      }
+      const existing = workspaces.get(change.workspaceId);
+      if (existing) {
+        updateWorkspace({ ...existing, labels: [...change.workspaceLabels] });
+      }
+      refreshLabelCards();
+      return;
+    }
+    if (change.kind === "update") {
+      const oldKey = labelKey(change.previousName);
+      const pair = labelEntryFor(change.label);
+      if (oldKey && (!pair || pair[0] !== oldKey)) colorNames.delete(oldKey);
+      if (pair) colorNames.set(pair[0], pair[1]);
+      if (oldKey && pair) {
+        for (const [wsId, ws] of workspaces) {
+          if (!ws.labels?.some((item) => labelKey(item) === oldKey)) continue;
+          const nextLabels = ws.labels.map((item) => (labelKey(item) === oldKey ? pair[1].name : item));
+          workspaces.set(wsId, { ...ws, labels: nextLabels });
+        }
+      }
+      refreshLabelCards();
+      return;
+    }
+    const delKey = labelKey(change.name);
+    if (!delKey) return;
+    colorNames.delete(delKey);
+    for (const [wsId, ws] of workspaces) {
+      if (!ws.labels?.some((item) => labelKey(item) === delKey)) continue;
+      workspaces.set(wsId, { ...ws, labels: ws.labels.filter((item) => labelKey(item) !== delKey) });
+    }
+    refreshLabelCards();
+  }
+
   const store: TaskStore = {
     subscribe,
     setHistoryWindow,
@@ -6294,6 +6344,8 @@ function createStore(api: PaseoApi): TaskStore {
     refreshMarks,
     openedAgent,
     requestProjectIcon,
+    workspaceLabels,
+    syncWorkspaceLabels,
   };
   return store;
 }
@@ -6478,6 +6530,16 @@ export function openedTask(paseo: PaseoApi, agentId: string): void {
   const store = stores.get(baseApi(paseo));
   if (store) store.openedAgent(agentId);
   else void unreadClearer?.([agentId]).catch(() => {});
+}
+
+/** 读取本地已缓存工作区的当前标签名称列表，供快捷创建面板与标签弹窗使用。 */
+export function workspaceLabelsOf(paseo: PaseoApi, workspaceId: string): string[] {
+  return stores.get(baseApi(paseo))?.workspaceLabels(workspaceId) ?? [];
+}
+
+/** 在 Plus 标签写入 RPC 成功后立即同步本地任务存储，无需等待下次打开看板或重连。 */
+export function syncTasksWorkspaceLabels(paseo: PaseoApi, change: WorkspaceLabelStoreChange): void {
+  stores.get(baseApi(paseo))?.syncWorkspaceLabels(change);
 }
 
 export function hasTasksHold(paseo: PaseoApi, reason: TasksHoldReason): boolean {

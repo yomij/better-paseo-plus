@@ -359,6 +359,7 @@ function SidebarDetailsView(props: SidebarDetailsProps) {
         }
       }}
       onSubtaskMenu={props.onMenu}
+      boardLabels={board.tasks.labels}
       titleUpdates={remoteCard(card) || card.subagent ? undefined : board.callbacks.titleUpdates}
       todo={todo}
       firstPrompt={firstPrompt}

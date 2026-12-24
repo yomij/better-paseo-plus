@@ -22,7 +22,7 @@ import {
   type RecentConversationEntry,
 } from "./new-conversation-logic";
 
-export type ComposerMenu = "project" | "workspace" | "model" | "thinking" | "mode" | "continue";
+export type ComposerMenu = "project" | "workspace" | "labels" | "model" | "thinking" | "mode" | "continue";
 
 /** 胶囊按钮及其锚定弹层：弹层直接挂在胶囊容器下，始终精准对齐对应按钮。 */
 export function BannerPill({ testID, leading, label, active, disabled, tip, onPress, colors, popover }: {

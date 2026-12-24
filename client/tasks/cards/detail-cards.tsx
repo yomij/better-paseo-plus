@@ -55,6 +55,7 @@ import { cardStrings, requestTitle, waitingHint } from "./strings";
 import { PlanViewButton, TaskPlanDialog } from "./plan-dialog";
 import { taskTokens, type TaskTokens } from "./tokens";
 import { TagMark } from "./tag-mark";
+import { WorkspaceLabelDialog } from "../../plus/workspace-label-dialog";
 import { SheetFoot, SheetScrollRoom, useAfterSheetMotion } from "../sheet-motion";
 import { modeIcon, THINKING_ICON } from "./mode-icons";
 import { BrandMark, hostPillColors } from "./brand-mark";
@@ -247,6 +248,8 @@ export interface TaskDetailCardsProps extends TimeSource {
   /** A phone navigation captures both pages before the card unmounts. */
   onJumpWithScroll?(agentId: string, offsets: DetailScrollOffsets, subagentParentId?: string | null): void;
   onSubtaskMenu?(agentId: string, point: { x: number; y: number }, subagentParentId?: string | null): void;
+  /** 看板当前已加载的标签目录，供详情页快速打标签弹窗复用。 */
+  boardLabels?: readonly TaskCard["labels"][number][];
   titleUpdates?: TitleUpdateControl;
   /** The real session whose settings and model translate this card's messages. */
   translationAgentId?: string;
@@ -885,6 +888,7 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
   const updatingTitle = titleUpdate.state === "running" || titleUpdate.state === "done" && shownTitle !== titleUpdate.title || titleUpdate.state === "idle" && shownTitle !== card.title;
   // A title that overflows opens folded on every card, as the sidebar's messages do.
   const [foldedTitle, setFoldedTitle] = useState<{ id: string; open: boolean }>({ id: card.id, open: false });
+  const [editingLabels, setEditingLabels] = useState(false);
   const titleOpen = foldedTitle.id === card.id && foldedTitle.open;
   const titleLine = Math.round(HOST_LINE.base * useTasksFontScale());
   const windowHeight = useWindowDimensions().height;
@@ -1131,7 +1135,42 @@ function DetailHeader(props: Inner & { hideStatus?: boolean }) {
             renderText={props.searchQuery ? (text) => highlightText(text, props.searchQuery!, tokens.isDark) : undefined}
           />
         ))}
+        {!remoteCard(card) && card.location.workspaceId ? (
+          <Pressable
+            testID="detail-edit-labels"
+            accessibilityRole="button"
+            accessibilityLabel={cardText.editLabels}
+            {...tipProps(cardText.editLabels)}
+            onPress={() => setEditingLabels(true)}
+            style={{
+              height: chipHeight,
+              paddingHorizontal: 7,
+              borderRadius: 6,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderStyle: "dashed",
+              borderColor: tokens.card.border,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              ...(Platform.OS === "web" ? ({ outlineStyle: "none" } as object) : null),
+            }}
+          >
+            <Icon name="Plus" size={iconSize} color={tokens.foregroundMuted} />
+            <Text style={{ fontSize: chipFont, color: tokens.foregroundMuted }}>{cardText.addLabel}</Text>
+          </Pressable>
+        ) : null}
       </View>
+      {editingLabels && !remoteCard(card) && card.location.workspaceId ? (
+        <WorkspaceLabelDialog
+          workspaceId={card.location.workspaceId}
+          workspaceName={card.location.workspaceTitle ?? card.location.workspaceName}
+          initialLabels={card.labels.map((label) => label.name)}
+          boardLabels={props.boardLabels}
+          language={props.language}
+          theme={props.theme}
+          onClose={() => setEditingLabels(false)}
+        />
+      ) : null}
       <AvailabilityTag issue={card.availability?.issue} language={props.language} tokens={tokens} theme={props.theme} compact={touch} />
       {showActions ? (
         <ActionRow style={{ marginTop: 12, ...(touch && Platform.OS !== "web" ? { paddingVertical: 4, alignItems: "center" } : null) }} testID="detail-actions">

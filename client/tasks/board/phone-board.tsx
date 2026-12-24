@@ -790,6 +790,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           // and does not read the card's daemon, so another host's card translates too.
           translationAgentId={card.subagent ? card.parent?.id ?? card.id : card.id}
           searchQuery={board.params.query}
+          boardLabels={board.tasks.labels}
           card={card}
           theme={theme}
           language={board.language}
