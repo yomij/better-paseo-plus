@@ -47,6 +47,7 @@ import {
   type SavedNewConversationSelection,
 } from "./new-conversation-logic";
 import {
+  BannerDismissContext,
   BannerPill,
   ComposerImageStrip,
   ContinuePopover,
@@ -313,6 +314,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
     if (!submitting.current) onClose();
   }, [onClose]);
 
+  const closeMenu = useCallback(() => setMenu(null), []);
   const toggleMenu = useCallback((next: ComposerMenu) => {
     setMenu((current) => (current === next ? null : next));
   }, []);
@@ -574,6 +576,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
   const entrance = Platform.OS === "web" && !reducedMotion ? entranceStyle : null;
 
   return (
+    <BannerDismissContext.Provider value={closeMenu}>
     <View
       testID="new-conversation-overlay"
       style={[StyleSheet.absoluteFill, { zIndex: 40, alignItems: "center", paddingTop: "13%", paddingHorizontal: 16 }]}
@@ -988,5 +991,6 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
         </View>
       </View>
     </View>
+    </BannerDismissContext.Provider>
   );
 }

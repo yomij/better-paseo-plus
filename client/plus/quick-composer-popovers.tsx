@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Image, Platform, Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
@@ -21,8 +21,12 @@ import {
   type ReadyProviderModel,
   type RecentConversationEntry,
 } from "./new-conversation-logic";
+import { shouldDismissPopoverOnFocus, shouldDismissPopoverOnPointer } from "./workspace-labels-logic";
 
 export type ComposerMenu = "project" | "workspace" | "labels" | "model" | "thinking" | "mode" | "continue";
+
+/** 由 Quick Composer 提供的关闭当前弹层回调，供所有 BannerPill 在失焦或点击外部时自动收起。 */
+export const BannerDismissContext = createContext<(() => void) | null>(null);
 
 /** 胶囊按钮及其锚定弹层：弹层直接挂在胶囊容器下，始终精准对齐对应按钮。 */
 export function BannerPill({ testID, leading, label, active, disabled, tip, onPress, colors, popover }: {
@@ -37,8 +41,33 @@ export function BannerPill({ testID, leading, label, active, disabled, tip, onPr
   popover?: React.ReactNode;
 }) {
   const [hovered, setHovered] = useState(false);
+  const anchorRef = useRef<View>(null);
+  const dismiss = useContext(BannerDismissContext);
+
+  useEffect(() => {
+    if (!active || !dismiss || Platform.OS !== "web" || typeof document === "undefined") return;
+    const onPointerDown = (event: PointerEvent) => {
+      const anchor = anchorRef.current as unknown as { contains(node: unknown): boolean } | null;
+      if (shouldDismissPopoverOnPointer(anchor, event.target)) dismiss();
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const anchor = anchorRef.current as unknown as { contains(node: unknown): boolean } | null;
+      if (shouldDismissPopoverOnFocus(anchor, event.target)) dismiss();
+    };
+    const onWindowBlur = () => dismiss();
+    const win = typeof window !== "undefined" ? window : null;
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("focusin", onFocusIn, true);
+    win?.addEventListener("blur", onWindowBlur);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("focusin", onFocusIn, true);
+      win?.removeEventListener("blur", onWindowBlur);
+    };
+  }, [active, dismiss]);
+
   return (
-    <View testID={`${testID}-anchor`} style={{ position: "relative", zIndex: active ? 50 : 1 }}>
+    <View ref={anchorRef} collapsable={false} testID={`${testID}-anchor`} style={{ position: "relative", zIndex: active ? 50 : 1 }}>
       <Pressable
         testID={testID}
         accessibilityRole="button"

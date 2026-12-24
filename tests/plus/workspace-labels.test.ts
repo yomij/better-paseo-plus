@@ -19,6 +19,8 @@ import {
   filterLabelCatalog,
   makePendingLabel,
   pickDefaultNewLabelColor,
+  shouldDismissPopoverOnFocus,
+  shouldDismissPopoverOnPointer,
   validateRenamedLabel,
 } from "../../client/plus/workspace-labels-logic";
 import { registerWorkspaceLabelsServer, type WorkspaceLabelDaemon } from "../../server/plus/workspace-labels";
@@ -212,5 +214,19 @@ describe("workspace-labels server RPCs", () => {
     );
     expect(downRes.ok).toBe(false);
     expect(downRes.error).toContain("Paseo daemon");
+  });
+
+  it("下拉弹层在点击外部或焦点移出时自动关闭，点击内部或遮罩层时不误触发", () => {
+    const inside = { id: "inside" };
+    const promptInput = { id: "prompt", closest: () => null };
+    const backdrop = { id: "backdrop", closest: (sel: string) => (sel.includes("new-conversation-backdrop") ? {} : null) };
+    const anchor = { contains: (node: unknown) => node === inside };
+
+    expect(shouldDismissPopoverOnPointer(anchor, inside)).toBe(false);
+    expect(shouldDismissPopoverOnPointer(anchor, backdrop)).toBe(false);
+    expect(shouldDismissPopoverOnPointer(anchor, promptInput)).toBe(true);
+
+    expect(shouldDismissPopoverOnFocus(anchor, inside)).toBe(false);
+    expect(shouldDismissPopoverOnFocus(anchor, promptInput)).toBe(true);
   });
 });

@@ -191,3 +191,33 @@ export function makePendingLabel(name: string, color: WorkspaceLabelColor): Pend
     hex: WORKSPACE_LABEL_COLOR_HEX[color],
   };
 }
+
+interface ContainsLike {
+  contains(node: unknown): boolean;
+}
+
+interface ClosestLike {
+  closest?(selector: string): unknown;
+}
+
+/**
+ * 判断一次 pointerdown 是否应该收起当前打开的弹层：
+ * - 点击弹层或触发按钮自身内部：保持打开；
+ * - 点击整张卡片外的遮罩层：交由遮罩层自身 onPress 处理，避免同一点击先关弹层又误关整个快速输入框；
+ * - 点击快速输入框内部的其他区域（如主输入区、空白处或其他按钮）：立即收起。
+ */
+export function shouldDismissPopoverOnPointer(anchor: ContainsLike | null, target: unknown): boolean {
+  if (!anchor || !target) return false;
+  if (anchor.contains(target)) return false;
+  const closest = (target as ClosestLike).closest;
+  if (typeof closest === "function" && closest.call(target, '[data-testid="new-conversation-backdrop"]')) {
+    return false;
+  }
+  return true;
+}
+
+/** 判断焦点进入某个元素时，是否已离开当前弹层容器。 */
+export function shouldDismissPopoverOnFocus(anchor: ContainsLike | null, target: unknown): boolean {
+  if (!anchor || !target) return false;
+  return !anchor.contains(target);
+}
