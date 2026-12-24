@@ -16,6 +16,7 @@ import { SpinnerRing } from "../tasks/cards/status-icon";
 import { HOST_FONT as F, TASK_MONO, TaskText as Text, taskControlHeight, useTasksFontScale } from "../tasks/typography";
 import {
   applyComposerCompletion,
+  computeNearestScrollOffset,
   detectComposerTrigger,
   filterComposerCommands,
   splitRelativePath,
@@ -53,6 +54,7 @@ export function useComposerAutocomplete(input: UseComposerAutocompleteInput) {
   const [commands, setCommands] = useState<ComposerCommandItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [scrollSeq, setScrollSeq] = useState(0);
 
   const fileSeq = useRef(0);
   const commandCache = useRef(new Map<string, ComposerCommandItem[]>());
@@ -191,8 +193,13 @@ export function useComposerAutocomplete(input: UseComposerAutocompleteInput) {
   }, [trigger, files, commands]);
 
   useEffect(() => {
+    setActiveIndex(0);
+    setScrollSeq((n) => n + 1);
+  }, [trigger?.kind, trigger?.query]);
+
+  useEffect(() => {
     setActiveIndex((current) => (entries.length === 0 ? 0 : Math.min(Math.max(0, current), entries.length - 1)));
-  }, [entries.length, trigger?.query]);
+  }, [entries.length]);
 
   const selectEntry = useCallback((entry: AutocompleteEntry) => {
     if (!trigger) return;
@@ -222,6 +229,7 @@ export function useComposerAutocomplete(input: UseComposerAutocompleteInput) {
       event.stopPropagation();
       const delta = event.key === "ArrowDown" ? 1 : -1;
       setActiveIndex((current) => (current + delta + entries.length) % entries.length);
+      setScrollSeq((n) => n + 1);
       return true;
     }
     if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
@@ -241,6 +249,7 @@ export function useComposerAutocomplete(input: UseComposerAutocompleteInput) {
     entries,
     loading,
     activeIndex,
+    scrollSeq,
     setActiveIndex,
     selectEntry,
     dismiss,
@@ -248,15 +257,40 @@ export function useComposerAutocomplete(input: UseComposerAutocompleteInput) {
   };
 }
 
+interface ScrollViewLike {
+  scrollTo?(options: { y: number; animated?: boolean }): void;
+}
+
+function isVerticallyScrollable(el: HTMLElement): boolean {
+  if (el.scrollHeight <= el.clientHeight + 1) return false;
+  const view = el.ownerDocument?.defaultView;
+  if (typeof view?.getComputedStyle === "function") {
+    const overflowY = view.getComputedStyle(el).overflowY;
+    return overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+  }
+  return true;
+}
+
+/** 向上查找菜单内部真正发生纵向滚动的 DOM 容器，避免 `scrollIntoView` 牵动外层页面。 */
+function findInnerScroller(node: HTMLElement, boundary: HTMLElement | null): HTMLElement | null {
+  let current = node.parentElement;
+  while (current && current !== boundary) {
+    if (isVerticallyScrollable(current)) return current;
+    current = current.parentElement;
+  }
+  return null;
+}
+
 /** 紧贴输入框下方的 `@` 文件 / `/` 命令补全菜单。 */
 export function ComposerAutocompleteMenu({
-  open, trigger, entries, loading, activeIndex, onHover, onSelect, zh, theme, chrome,
+  open, trigger, entries, loading, activeIndex, scrollSeq = 0, onHover, onSelect, zh, theme, chrome,
 }: {
   open: boolean;
   trigger: ComposerTrigger | null;
   entries: readonly AutocompleteEntry[];
   loading: boolean;
   activeIndex: number;
+  scrollSeq?: number;
   onHover(index: number): void;
   onSelect(entry: AutocompleteEntry): void;
   zh: boolean;
@@ -265,10 +299,91 @@ export function ComposerAutocompleteMenu({
 }) {
   const colors = theme.colors;
   const scale = useTasksFontScale();
+  const menuRef = useRef<View>(null);
+  const scrollRef = useRef<ScrollViewLike | null>(null);
+  const rowRefs = useRef(new Map<number, unknown>());
+  const rowLayouts = useRef(new Map<number, { y: number; height: number }>());
+  const viewportHeightRef = useRef(224);
+  const scrollOffsetRef = useRef(0);
+  const ignoreHoverUntilRef = useRef(0);
+
+  // 仅响应键盘切换或搜索重置触发的滚动，鼠标悬停时不抢夺滚动条位置。
+  useEffect(() => {
+    if (!open || entries.length === 0 || scrollSeq === 0) return;
+    ignoreHoverUntilRef.current = Date.now() + 120;
+
+    const scrollIntoView = (): boolean => {
+      if (Platform.OS === "web") {
+        const row = rowRefs.current.get(activeIndex) as HTMLElement | undefined;
+        if (row) {
+          const boundary = menuRef.current as unknown as HTMLElement | null;
+          const scroller = findInnerScroller(row, boundary);
+          if (
+            scroller
+            && typeof row.getBoundingClientRect === "function"
+            && typeof scroller.getBoundingClientRect === "function"
+          ) {
+            const rowRect = row.getBoundingClientRect();
+            const scrollerRect = scroller.getBoundingClientRect();
+            if (rowRect.height <= 0 || scroller.clientHeight <= 0) return false;
+            const itemTop = rowRect.top - scrollerRect.top + scroller.scrollTop;
+            const nextTop = computeNearestScrollOffset(
+              scroller.scrollTop,
+              scroller.clientHeight,
+              itemTop,
+              rowRect.height,
+              MENU.padV,
+            );
+            if (nextTop !== null) scroller.scrollTop = nextTop;
+            return true;
+          }
+          if (typeof row.scrollIntoView === "function") {
+            row.scrollIntoView({ block: "nearest" });
+            return true;
+          }
+        }
+      }
+
+      const layout = rowLayouts.current.get(activeIndex);
+      if (!layout) return false;
+      const nextY = computeNearestScrollOffset(
+        scrollOffsetRef.current,
+        viewportHeightRef.current,
+        layout.y,
+        layout.height,
+        MENU.padV,
+      );
+      if (nextY !== null) {
+        scrollOffsetRef.current = nextY;
+        scrollRef.current?.scrollTo?.({ y: nextY, animated: false });
+      }
+      return true;
+    };
+
+    if (!scrollIntoView() && typeof requestAnimationFrame === "function") {
+      const frame = requestAnimationFrame(() => { scrollIntoView(); });
+      return () => {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+      };
+    }
+  }, [open, activeIndex, scrollSeq, entries.length]);
+
+  const handleHover = useCallback((index: number) => {
+    if (Date.now() < ignoreHoverUntilRef.current) return;
+    onHover(index);
+  }, [onHover]);
+
+  const bindRowRef = useCallback((index: number) => (node: unknown) => {
+    if (node) rowRefs.current.set(index, node);
+    else rowRefs.current.delete(index);
+  }, []);
+
   if (!open || !trigger) return null;
 
   return (
     <View
+      ref={menuRef}
+      collapsable={false}
       testID={`composer-autocomplete-${trigger.kind}`}
       style={{
         position: "absolute",
@@ -285,10 +400,20 @@ export function ComposerAutocompleteMenu({
       }}
     >
       <ScrollView
+        ref={scrollRef as never}
         style={{ maxHeight: 224 }}
         contentContainerStyle={{ paddingVertical: MENU.padV }}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onLayout={(event) => {
+          const height = event.nativeEvent?.layout?.height;
+          if (typeof height === "number" && height > 0) viewportHeightRef.current = height;
+        }}
+        onScroll={(event) => {
+          const y = event.nativeEvent?.contentOffset?.y;
+          if (typeof y === "number") scrollOffsetRef.current = y;
+        }}
       >
         {loading && entries.length === 0 ? (
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 14 }}>
@@ -307,9 +432,14 @@ export function ComposerAutocompleteMenu({
               return (
                 <Pressable
                   key={entry.key}
+                  ref={bindRowRef(index) as never}
                   testID={`autocomplete-file-${entry.item.path}`}
                   accessibilityRole="menuitem"
-                  onHoverIn={() => onHover(index)}
+                  onLayout={(event) => {
+                    const layout = event.nativeEvent?.layout;
+                    if (layout) rowLayouts.current.set(index, { y: layout.y, height: layout.height });
+                  }}
+                  onHoverIn={() => handleHover(index)}
                   onPress={() => onSelect(entry)}
                   style={{
                     minHeight: taskControlHeight(32, scale),
@@ -349,9 +479,14 @@ export function ComposerAutocompleteMenu({
             return (
               <Pressable
                 key={entry.key}
+                ref={bindRowRef(index) as never}
                 testID={`autocomplete-cmd-${cmd.name}`}
                 accessibilityRole="menuitem"
-                onHoverIn={() => onHover(index)}
+                onLayout={(event) => {
+                  const layout = event.nativeEvent?.layout;
+                  if (layout) rowLayouts.current.set(index, { y: layout.y, height: layout.height });
+                }}
+                onHoverIn={() => handleHover(index)}
                 onPress={() => onSelect(entry)}
                 style={{
                   minHeight: taskControlHeight(cmd.description ? 42 : 32, scale),

@@ -666,6 +666,7 @@ export function NewConversationPicker({ board, theme, selected, onClose, onCreat
               entries={autocomplete.entries}
               loading={autocomplete.loading}
               activeIndex={autocomplete.activeIndex}
+              scrollSeq={autocomplete.scrollSeq}
               onHover={autocomplete.setActiveIndex}
               onSelect={autocomplete.selectEntry}
               zh={zh}

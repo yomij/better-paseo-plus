@@ -501,3 +501,122 @@ it("悬浮框支持 @ 文件补全、/ 命令技能补全，以及接续对话�
   expect(liveCommands).toHaveBeenCalledOnce();
   expect(maybeHost("autocomplete-cmd-compact")).toBeDefined();
 });
+
+it("补全列表按上下键切换超出视口时会自动滚动到当前高亮项", async () => {
+  vi.stubGlobal("__rnMockOS", "ios");
+  const scrollTo = vi.fn();
+  const { ComposerAutocompleteMenu } = await import("../../client/plus/composer-autocomplete-menu");
+  const entries = Array.from({ length: 12 }, (_, idx) => ({
+    kind: "file" as const,
+    key: `file:src/file-${idx}.ts`,
+    item: { path: `src/file-${idx}.ts`, kind: "file" as const },
+  }));
+  const trigger = { kind: "mention" as const, start: 0, end: 1, query: "" };
+  const chrome = {
+    background: "#1c1c1e", border: "#333", edge: "#333", shadow: "none",
+    hover: "#2c2c2e", subtle: "#888",
+  };
+
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <ComposerAutocompleteMenu
+        open
+        trigger={trigger}
+        entries={entries}
+        loading={false}
+        activeIndex={0}
+        scrollSeq={0}
+        onHover={vi.fn()}
+        onSelect={vi.fn()}
+        zh
+        theme={theme}
+        chrome={chrome as never}
+      />,
+      {
+        createNodeMock: (element) => (element.type === "ScrollView" ? { scrollTo } : null),
+      },
+    );
+  });
+
+  // 模拟每行高度 36px 的布局结果，并把第 9 项（y=324，超出 224px 视口）切为高亮
+  await act(async () => {
+    entries.forEach((entry, idx) => {
+      host(`autocomplete-file-${entry.item.path}`).props.onLayout({
+        nativeEvent: { layout: { x: 0, y: idx * 36 + 4, width: 400, height: 32 } },
+      });
+    });
+  });
+
+  await act(async () => {
+    renderer.update(
+      <ComposerAutocompleteMenu
+        open
+        trigger={trigger}
+        entries={entries}
+        loading={false}
+        activeIndex={9}
+        scrollSeq={1}
+        onHover={vi.fn()}
+        onSelect={vi.fn()}
+        zh
+        theme={theme}
+        chrome={chrome as never}
+      />,
+    );
+  });
+
+  expect(scrollTo).toHaveBeenCalledWith({ y: 9 * 36 + 4 + 32 + 4 - 224, animated: false });
+
+  // Web 端跳过 overflowY: visible 的内层容器，精准滚动真正的 ScrollView DOM 容器
+  await act(async () => renderer.unmount());
+  vi.stubGlobal("__rnMockOS", "web");
+  const boundaryNode = { tagName: "DIV" };
+  const scrollerNode = {
+    scrollTop: 0,
+    clientHeight: 224,
+    scrollHeight: 500,
+    parentElement: boundaryNode,
+    ownerDocument: { defaultView: { getComputedStyle: (el: { _overflowY?: string }) => ({ overflowY: el._overflowY ?? "visible" }) } },
+    _overflowY: "auto",
+    getBoundingClientRect: () => ({ top: 100, bottom: 324, height: 224 }),
+  };
+  const innerContentNode = {
+    scrollTop: 0,
+    clientHeight: 500,
+    scrollHeight: 502,
+    parentElement: scrollerNode,
+    ownerDocument: scrollerNode.ownerDocument,
+    _overflowY: "visible",
+  };
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <ComposerAutocompleteMenu
+        open
+        trigger={trigger}
+        entries={entries}
+        loading={false}
+        activeIndex={9}
+        scrollSeq={1}
+        onHover={vi.fn()}
+        onSelect={vi.fn()}
+        zh
+        theme={theme}
+        chrome={chrome as never}
+      />,
+      {
+        createNodeMock: (element) => {
+          const testID = (element.props as { testID?: string } | undefined)?.testID;
+          if (testID === "composer-autocomplete-mention") return boundaryNode;
+          if (testID === "autocomplete-file-src/file-9.ts") {
+            return {
+              parentElement: innerContentNode,
+              getBoundingClientRect: () => ({ top: 100 + 328, bottom: 100 + 360, height: 32 }),
+            };
+          }
+          return null;
+        },
+      },
+    );
+  });
+  expect(scrollerNode.scrollTop).toBe(328 + 32 + 4 - 224);
+});

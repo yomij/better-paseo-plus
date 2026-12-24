@@ -115,3 +115,26 @@ export function splitRelativePath(relPath: string): { name: string; dir: string 
   if (slash < 0) return { name: relPath, dir: "" };
   return { name: relPath.slice(slash + 1), dir: relPath.slice(0, slash + 1) };
 }
+
+/**
+ * 计算让高亮项回到可见区域所需的最小纵向滚动偏移（类似 `block: "nearest"`）。
+ * 若目标行已完整在视口内则返回 `null`，避免不必要的画面抖动。
+ */
+export function computeNearestScrollOffset(
+  currentOffset: number,
+  viewportHeight: number,
+  itemTop: number,
+  itemHeight: number,
+  padding = 4,
+): number | null {
+  if (viewportHeight <= 0 || itemHeight <= 0) return null;
+  const topBound = itemTop - padding;
+  const bottomBound = itemTop + itemHeight + padding;
+  if (topBound < currentOffset) {
+    return Math.max(0, topBound);
+  }
+  if (bottomBound > currentOffset + viewportHeight) {
+    return Math.max(0, bottomBound - viewportHeight);
+  }
+  return null;
+}

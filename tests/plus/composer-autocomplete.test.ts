@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   applyComposerCompletion,
+  computeNearestScrollOffset,
   detectComposerTrigger,
   filterComposerCommands,
   splitRelativePath,
@@ -82,6 +83,17 @@ describe("composer-autocomplete client helpers", () => {
       name: "picker.tsx",
       dir: "client/plus/",
     });
+  });
+
+  it("按最近距离计算高亮项滚动偏移，已在视口内时不抖动", () => {
+    // 视口 0..224，第 3 项 (y=80, h=32) 已完整可见
+    expect(computeNearestScrollOffset(0, 224, 80, 32, 4)).toBeNull();
+    // 向下切到超出底部的项 (y=240, h=32) -> 滚到让底部留 4px 边距
+    expect(computeNearestScrollOffset(0, 224, 240, 32, 4)).toBe(52);
+    // 向上切到超出顶部的项 (y=20, h=32) -> 滚回顶部留 4px 边距
+    expect(computeNearestScrollOffset(120, 224, 20, 32, 4)).toBe(16);
+    // 循环回到第一项 (y=4, h=32) -> 回到 0
+    expect(computeNearestScrollOffset(200, 224, 4, 32, 4)).toBe(0);
   });
 });
 
