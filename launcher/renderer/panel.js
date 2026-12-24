@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 const input = $("prompt");
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SELECT_IDS = ["provider", "model", "thinking", "mode"];
+const SELECT_FALLBACKS = { provider: "服务商", model: "模型", thinking: "思考强度", mode: "权限模式" };
 
 let workspaces = [], recent = [], models = [], workspace, agent;
 let images = [], pendingImages = 0, sending = false, attempt, visible = false;
@@ -58,7 +59,7 @@ function syncSelectWrappers() {
       wrapper.classList.toggle("disabled", select.disabled);
     }
     if (label) {
-      label.textContent = select.selectedOptions[0]?.textContent || "";
+      label.textContent = select.selectedOptions[0]?.textContent || SELECT_FALLBACKS[id];
     }
   }
 }
@@ -129,7 +130,7 @@ async function loadSettings(preserve = false) {
   const current = ++revision;
   ready = Boolean(workspace && agent);
   loading = !ready;
-  status(ready ? "" : "正在获取可用模型…");
+  status();
   sync();
   if (ready) return;
   const previous = preserve ? [$("model").value, $("thinking").value, $("mode").value] : [];
@@ -186,7 +187,7 @@ async function refresh() {
   const current = ++revision;
   ready = false;
   refreshing = loading = true;
-  status("正在连接本机 Paseo…");
+  status();
   sync();
   try {
     pendingList ??= rpc({ op: "list" }).finally(() => { pendingList = null; });
@@ -439,7 +440,7 @@ async function send() {
   if (signature !== attempt?.signature) attempt = { signature, id: crypto.randomUUID() };
   sending = true;
   sync();
-  status("正在发送…");
+  status();
   try {
     await rpc({ ...body, requestId: attempt.id, images: images.map(({ data, mimeType }) => ({ data, mimeType })) });
     input.value = "";

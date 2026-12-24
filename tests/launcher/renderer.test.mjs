@@ -240,17 +240,51 @@ test("启动中快速收起再唤起共用一次请求，失败重试保留草�
     window.launcherShow();
   });
   assert.equal(await page.evaluate(() => window.starts), 1);
+  // 初始化加载期间不弹提示横幅，仅禁用相关选择框与发送按钮。
+  assert.ok(await page.isHidden("#notice"));
+  assert.ok(await page.isDisabled("#workspace"));
+  assert.ok(await page.isDisabled("#provider"));
+  assert.ok(await page.isDisabled("#model"));
   await page.fill("#prompt", "等服务就绪再发");
   assert.ok(await page.isDisabled("#send"));
   await page.keyboard.press("Enter");
   await page.evaluate(() => window.releaseList({ ok: false, error: "启动超时" }));
+  assert.ok(await page.isVisible("#notice"));
   await page.click("#retry");
+  assert.ok(await page.isHidden("#notice"));
   assert.equal(await page.evaluate(() => window.starts), 2);
   await page.evaluate(() => window.releaseList({ ok: true, value: structuredClone(window.fixtureList) }));
   await page.locator('body[data-ready="yes"]').waitFor();
   assert.ok(await page.isEnabled("#send"));
   assert.equal(await page.inputValue("#prompt"), "等服务就绪再发");
   assert.deepEqual(await sent(page), []);
+});
+
+test("切换服务商加载模型时不弹加载横幅，仅禁用模型/思考/权限与发送按钮", async (t) => {
+  const page = await openPanel(t);
+  await page.fill("#prompt", "切换一下模型");
+  assert.ok(await page.isEnabled("#send"));
+  await page.evaluate(() => {
+    const bridge = window.webkit.messageHandlers.paseo;
+    const original = bridge.postMessage;
+    bridge.postMessage = (request) => {
+      if (request.op !== "catalog") return original(request);
+      return new Promise((resolve) => { window.releaseCatalog = resolve; });
+    };
+  });
+  await page.selectOption("#provider", "q");
+  assert.ok(await page.isHidden("#notice"));
+  assert.ok(await page.isDisabled("#model"));
+  assert.ok(await page.isDisabled("#thinking"));
+  assert.ok(await page.isDisabled("#mode"));
+  assert.ok(await page.isDisabled("#send"));
+  await page.evaluate(() => window.releaseCatalog({
+    ok: true,
+    value: { models: [{ id: "q/pro", label: "高级模型", isDefault: true }], modes: [] },
+  }));
+  await page.locator('body[data-ready="yes"]').waitFor();
+  assert.ok(await page.isEnabled("#model"));
+  assert.ok(await page.isEnabled("#send"));
 });
 
 test("点击底部 Paseo 按钮发送 open 指令打开桌面版查看进度", async (t) => {
