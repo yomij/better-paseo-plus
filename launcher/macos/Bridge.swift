@@ -6,18 +6,9 @@ import WebKit
 private enum LocalBridge {
     static func run(_ input: Data, timeout: Double, ensureLocal: Bool) -> [String: Any] {
         let failure: [String: Any] = ["ok": false, "error": "无法连接本机 Paseo，请检查桌面端是否已启动。"]
-        guard let node = Bundle.main.object(forInfoDictionaryKey: "LauncherNode") as? String,
-              node.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: node),
-              let script = Bundle.main.url(forResource: "bridge", withExtension: "cjs") else {
-            return ["ok": false, "error": "缺少本机 Node 或组件，请重新安装 Launcher。"]
+        guard let process = NodeRuntime.makeBridgeProcess(arguments: ensureLocal ? ["--ensure-local"] : []) else {
+            return ["ok": false, "error": "未找到 Paseo 桌面版或本机 Node，请先安装 Paseo。"]
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: node)
-        process.arguments = ensureLocal ? [script.path, "--ensure-local"] : [script.path]
-        process.currentDirectoryURL = script.deletingLastPathComponent()
-        var env = ProcessInfo.processInfo.environment.filter { ["HOME", "USER", "TMPDIR", "LANG"].contains($0.key) }
-        env["PATH"] = URL(fileURLWithPath: node).deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"
-        process.environment = env
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout

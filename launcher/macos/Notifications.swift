@@ -175,20 +175,8 @@ import UserNotifications
     private func startWatcher() {
         guard canUseNotificationCenter, enabled else { return }
         if let watcher, watcher.isRunning { return }
-        guard let node = Bundle.main.object(forInfoDictionaryKey: "LauncherNode") as? String,
-              node.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: node),
-              let script = Bundle.main.url(forResource: "bridge", withExtension: "cjs") else {
-            return
-        }
-
         stop()
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: node)
-        process.arguments = [script.path, "--watch"]
-        process.currentDirectoryURL = script.deletingLastPathComponent()
-        var env = ProcessInfo.processInfo.environment.filter { ["HOME", "USER", "TMPDIR", "LANG"].contains($0.key) }
-        env["PATH"] = URL(fileURLWithPath: node).deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"
-        process.environment = env
+        guard let process = NodeRuntime.makeBridgeProcess(arguments: ["--watch"]) else { return }
 
         let stdinPipe = Pipe()
         let stdoutPipe = Pipe()

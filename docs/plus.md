@@ -80,4 +80,4 @@ open "$HOME/Applications/Better Paseo Launcher.app"
 "$HOME/Applications/Better Paseo Launcher.app/Contents/MacOS/Launcher" --enable-login
 ```
 
-只需构建可用 `npm run launcher:build`。安装不会修改登录项或系统权限。本地签名的独立 App 记录本机编译时 Node 的路径，不随插件升级；换电脑、移除该 Node 版本或更新 Launcher 时，应先退出并移走旧 App，再重新构建安装。卸载前先取消「登录时自动启动」，从菜单栏退出后将该 App 移到废纸篓，按需在系统设置中撤销权限；看板内的快捷键由插件版本决定。
+只需构建可用 `npm run launcher:build`。安装不会修改登录项或系统权限。独立 App 不再记录编译机上的 Node 路径，运行时优先复用本机 Paseo.app 自带的 Node 运行时，并自动回退到标准本机 Node 安装位置；更新 Launcher 时，应先退出并移走旧 App，再重新构建安装。卸载前先取消「登录时自动启动」，从菜单栏退出后将该 App 移到废纸篓，按需在系统设置中撤销权限；看板内的快捷键由插件版本决定。

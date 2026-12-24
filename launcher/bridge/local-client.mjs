@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -9,7 +10,44 @@ import { createHostClient, parseHostTarget } from "@getpaseo/client/node";
 import { execute, LauncherError } from "./requests.mjs";
 
 const invoke = promisify(execFile);
-const cli = "/Applications/Paseo.app/Contents/Resources/bin/paseo";
+
+/** 定位本机 Paseo 桌面版自带 CLI，兼容 /Applications 与用户 ~/Applications 安装位置。 */
+export function resolvePaseoCli(home = homedir(), exists = existsSync) {
+  const candidates = [
+    "/Applications/Paseo.app/Contents/Resources/bin/paseo",
+    join(home, "Applications/Paseo.app/Contents/Resources/bin/paseo"),
+  ];
+  return candidates.find((item) => exists(item)) ?? candidates[0];
+}
+
+function latestNvmBin(home, listDir, exists) {
+  const root = join(home, ".nvm/versions/node");
+  let entries;
+  try {
+    entries = listDir(root);
+  } catch {
+    return null;
+  }
+  const versions = entries
+    .map((name) => {
+      const parts = name.replace(/^v/, "").split(".").map((segment) => Number.parseInt(segment, 10));
+      return parts.length && parts.every(Number.isFinite) ? { name, parts } : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      const max = Math.max(a.parts.length, b.parts.length);
+      for (let i = 0; i < max; i++) {
+        const diff = (b.parts[i] ?? 0) - (a.parts[i] ?? 0);
+        if (diff !== 0) return diff;
+      }
+      return b.name.localeCompare(a.name);
+    });
+  for (const { name } of versions) {
+    const bin = join(root, name, "bin");
+    if (exists(join(bin, "node"))) return bin;
+  }
+  return null;
+}
 
 /** 只信任桌面版返回的当前用户 Unix socket，不回退到 listen、SSH、配对链接或 TCP。 */
 export async function checkEndpoint(endpoint, stat = lstat) {
@@ -28,20 +66,26 @@ export async function checkEndpoint(endpoint, stat = lstat) {
 }
 
 // 登录项不经过交互式 shell。后台服务需要能找到本机的 Node、Codex 和 Claude，
-// 仅补充已知安装目录，不读取 shell 配置，也不把 Launcher 的其他环境变量传给服务。
-export function daemonEnvironment() {
-  const home = homedir();
+// 仅补充已知安装目录（含 nvm/volta/fnm/asdf），不读取 shell 配置，也不把 Launcher 的其他环境变量传给服务。
+export function daemonEnvironment(home = homedir(), { exists = existsSync, listDir = readdirSync } = {}) {
+  const cli = resolvePaseoCli(home, exists);
+  const nvmBin = latestNvmBin(home, listDir, exists);
   const paths = [
     "/usr/bin", "/bin", "/usr/sbin", "/sbin", dirname(process.execPath),
+    ...(nvmBin ? [nvmBin] : []),
+    join(home, ".volta/bin"),
+    join(home, ".fnm/current/bin"),
+    join(home, ".asdf/shims"),
     join(home, "Library/pnpm/bin"), join(home, "Library/pnpm"), join(home, ".local/bin"),
     "/opt/homebrew/bin", "/usr/local/bin", dirname(cli),
-  ];
-  return { HOME: home, PATH: paths.join(":") };
+  ].filter(Boolean);
+  return { HOME: home, PATH: [...new Set(paths)].join(":") };
 }
 
 // 使用桌面版自带的 CLI，且不从 WebView 接收任何路径、环境变量或命令参数。
 // daemon start 只启动后台服务并等待就绪，不打开桌面主窗口，也不改变持久配置。
 async function callCli(args, timeout) {
+  const cli = resolvePaseoCli();
   const { stdout } = await invoke(cli, args, {
     cwd: "/", timeout,
     env: args[0] === "daemon" ? daemonEnvironment() : { HOME: homedir(), PATH: "/usr/bin:/bin:/usr/sbin:/sbin" },

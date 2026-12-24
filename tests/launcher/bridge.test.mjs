@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { checkEndpoint, daemonEnvironment, resolveEndpoint } from "../../launcher/bridge/local-client.mjs";
+import { dirname } from "node:path";
+import { checkEndpoint, daemonEnvironment, resolveEndpoint, resolvePaseoCli } from "../../launcher/bridge/local-client.mjs";
 import { execute, parseRequest } from "../../launcher/bridge/requests.mjs";
 import { createAttentionDeduper, formatAttentionEvent, watchAttention } from "../../launcher/bridge/watcher.mjs";
 
@@ -214,14 +214,31 @@ test("锁定 SDK + 假守护进程：工作区与含斜线的模型名、首条�
   }
 });
 
-test("登录启动不依赖 shell：只传 HOME 和固定 PATH，覆盖编译用 Node 与 pnpm 命令", () => {
-  const env = daemonEnvironment();
+test("登录启动不依赖 shell：只传 HOME 和固定 PATH，覆盖 nvm/volta/fnm/pnpm 与用户目录 Paseo CLI", () => {
+  const fakeHome = "/Users/example";
+  const env = daemonEnvironment(fakeHome, {
+    listDir: () => ["v9.9.0", "v20.18.1", "v26.13.1"],
+    exists: (p) => p === `${fakeHome}/.nvm/versions/node/v26.13.1/bin/node`
+      || p === `${fakeHome}/Applications/Paseo.app/Contents/Resources/bin/paseo`,
+  });
   assert.deepEqual(Object.keys(env).sort(), ["HOME", "PATH"]);
-  assert.equal(env.HOME, homedir());
+  assert.equal(env.HOME, fakeHome);
   const paths = env.PATH.split(":");
   assert.ok(paths.includes(dirname(process.execPath)));
-  assert.ok(paths.includes(join(homedir(), "Library/pnpm/bin")));
+  assert.ok(paths.includes(`${fakeHome}/.nvm/versions/node/v26.13.1/bin`));
+  assert.ok(paths.includes(`${fakeHome}/.volta/bin`));
+  assert.ok(paths.includes(`${fakeHome}/Library/pnpm/bin`));
   assert.equal(paths.includes(""), false);
+  assert.equal(new Set(paths).size, paths.length);
+  assert.equal(
+    resolvePaseoCli(fakeHome, (p) => p === `${fakeHome}/Applications/Paseo.app/Contents/Resources/bin/paseo`),
+    `${fakeHome}/Applications/Paseo.app/Contents/Resources/bin/paseo`,
+  );
+
+  // 已构建 App 的 Info.plist 严禁写死编译机 Node 或用户目录路径。
+  const plist = readFileSync(new URL("../../dist/Better Paseo Launcher.app/Contents/Info.plist", import.meta.url), "utf8");
+  assert.equal(plist.includes("LauncherNode"), false);
+  assert.equal(plist.includes("/Users/"), false);
 });
 
 const stopped = { localDaemon: "stopped", pid: null };
