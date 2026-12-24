@@ -3,7 +3,9 @@ import TestRenderer, { act } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "../../test/unit/helpers/quiet-renderer";
 import { SidebarFilePanel } from "../../client/details/file-preview";
-import { NewTaskDialog } from "../../client/tasks/board/new-task";
+import { NewConversationPicker } from "../../client/plus/new-conversation-picker";
+import { loadReadyProviders } from "../../client/plus/new-conversation-logic";
+import { NewConversationShortcutHandler } from "../../client/plus/new-conversation-shortcut";
 import type { BoardController } from "../../client/tasks/board/use-board";
 import { chatTarget, DetailChat } from "../../client/tasks/cards/detail-chat";
 import { taskTokens } from "../../client/tasks/cards/tokens";
@@ -18,12 +20,6 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
     ScrollView: native.ScrollView, TextInput: native.TextInput, Icon: () => null,
   };
 });
-// 表单字段的样式/菜单不是测试对象；保留真实对话框、异步加载和提交逻辑。
-vi.mock("../../client/model-settings-controls", () => ({ ModelSettingsControls: () => null }));
-vi.mock("../../client/settings-choice-menu", () => ({ ChoiceMenuSelect: () => null }));
-vi.mock("../../client/settings-controls", () => ({
-  PlainButton: () => null, SettingRow: ({ control }: { control: React.ReactNode }) => control,
-}));
 
 const theme = { colors: {
   surface0: "#ffffff", surface1: "#f7f7f8", surface2: "#efeff1", border: "#e2e2e6",
@@ -42,6 +38,15 @@ afterEach(async () => {
 
 function host(testID: string) {
   return renderer.root.find((n) => typeof n.type === "string" && n.props.testID === testID);
+}
+
+function maybeHost(testID: string) {
+  return renderer.root.findAll((n) => typeof n.type === "string" && n.props.testID === testID)[0];
+}
+
+function emptyLanes() {
+  const lane = { cards: [], hasMore: false, loading: false, initialLoading: false };
+  return { needs_input: lane, running: lane, review: lane, done: lane, archived: lane };
 }
 
 it.each([false, true])("聊天沿用原会话的原生输入框，文件抽屉按主机和对话隔离（手机：%s）", async (phone) => {
@@ -67,38 +72,237 @@ it.each([false, true])("聊天沿用原会话的原生输入框，文件抽屉�
   expect(back).toHaveBeenCalledOnce();
 });
 
-it("新建对话只选本机工作区，重试复用请求键且不发送消息", async () => {
+it("极简入口只展示本机工作区，兼容 available 状态，重试复用请求键且不发送消息", async () => {
   const create = vi.fn().mockRejectedValueOnce(new Error("temporary")).mockResolvedValue({ id: "new" });
   const ref = vi.fn((id: string) => ({ id, agents: { create } }));
   const board = {
     hostId: "local", hosts: { options: [] }, language: "zh",
     params: { workspaceIds: ["remote-ws"], providers: [] },
-    tasks: { workspaces: [
-      { id: "local-ws", projectId: "project", projectName: "Demo", name: "Local" },
-      { id: "remote-ws", projectId: "project", projectName: "Demo", name: "Remote", foreign: true },
-    ] },
+    tasks: {
+      lanes: emptyLanes(),
+      workspaces: [
+        { id: "local-ws", projectId: "project", projectName: "Demo", name: "Local" },
+        { id: "remote-ws", projectId: "project", projectName: "Demo", name: "Remote", foreign: true },
+      ],
+    },
     paseo: {
       projects: { list: async () => ({ projects: [] }) },
       providers: {
-        snapshot: async () => ({ entries: [{ provider: "sample", enabled: true, status: "ready" }] }),
-        listModels: async () => ({ models: [{ id: "default" }] }),
-        listModes: async () => ({ modes: [] }),
+        // Paseo 0.22.4 中可用服务返回 status: "available" 且 enabled 可省略。
+        snapshot: async () => ({ entries: [
+          { provider: "disabled-one", enabled: false, status: "available" },
+          { provider: "codex", status: "available", label: "Codex" },
+        ] }),
+        listModels: async () => ({ models: [{ id: "gpt-default", isDefault: true }] }),
       },
       workspaces: { ref },
     },
   } as unknown as BoardController;
   const onCreated = vi.fn();
   await act(async () => {
-    renderer = TestRenderer.create(<NewTaskDialog board={board} theme={theme} onClose={vi.fn()} onCreated={onCreated} />);
+    renderer = TestRenderer.create(
+      <NewConversationPicker board={board} theme={theme} anchor="toolbar" topOffset={52} onClose={vi.fn()} onCreated={onCreated} />,
+    );
   });
-  const submit = () => host("new-task-submit").props;
-  expect(submit().disabled).toBe(false);
-  await act(async () => submit().onPress());
+  expect(maybeHost("new-chat-ws-remote-ws")).toBeUndefined();
+  expect(host("new-chat-ws-local-ws")).toBeDefined();
+  await act(async () => { await host("new-chat-ws-local-ws").props.onPress(); });
   expect(onCreated).not.toHaveBeenCalled();
-  await act(async () => submit().onPress());
+  await act(async () => { await host("new-chat-ws-local-ws").props.onPress(); });
   expect(ref.mock.calls).toEqual([["local-ws"], ["local-ws"]]);
   const request = create.mock.calls[0]![0];
-  expect(request).toEqual({ config: { provider: "sample/default" }, idempotencyKey: expect.any(String) });
+  expect(request).toEqual({ config: { provider: "codex/gpt-default" }, idempotencyKey: expect.any(String) });
   expect(create.mock.calls[1]![0]).toEqual(request);
   expect(onCreated).toHaveBeenCalledExactlyOnceWith("new");
+});
+
+it("极简入口支持搜索过滤、底部切换 Agent 与内联新建工作区", async () => {
+  const createWorkspace = vi.fn().mockResolvedValue({ id: "ws-fresh" });
+  const createAgent = vi.fn().mockResolvedValue({ id: "agent-fresh" });
+  const board = {
+    hostId: "local-2", hosts: { options: [] }, language: "zh",
+    params: { workspaceIds: [], providers: [] },
+    tasks: {
+      lanes: emptyLanes(),
+      workspaces: [
+        { id: "ws-alpha", projectId: "p1", projectName: "Alpha", name: "main", projectPath: "/tmp/alpha" },
+        { id: "ws-beta", projectId: "p2", projectName: "Beta", name: "dev", projectPath: "/tmp/beta" },
+      ],
+    },
+    paseo: {
+      projects: { list: async () => ({ projects: [
+        { projectId: "p1", projectDisplayName: "Alpha", projectRootPath: "/tmp/alpha", projectKind: "git" },
+      ] }) },
+      providers: {
+        snapshot: async () => ({ entries: [
+          { provider: "codex", enabled: true, status: "available", label: "Codex" },
+          { provider: "antigravity", enabled: true, status: "available", label: "Antigravity" },
+        ] }),
+        listModels: async (provider: string) => ({ models: [{ id: `${provider}-m1`, isDefault: true }] }),
+      },
+      workspaces: {
+        create: createWorkspace,
+        ref: (id: string) => ({ id, agents: { create: createAgent } }),
+      },
+    },
+  } as unknown as BoardController;
+  const onCreated = vi.fn();
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <NewConversationPicker board={board} theme={theme} anchor="shortcut" topOffset={60} onClose={vi.fn()} onCreated={onCreated} />,
+    );
+  });
+
+  // 搜索过滤只保留匹配项
+  await act(async () => { host("new-conversation-search").props.onChangeText("beta"); });
+  expect(maybeHost("new-chat-ws-ws-alpha")).toBeUndefined();
+  expect(maybeHost("new-chat-ws-ws-beta")).toBeDefined();
+
+  // 底部切换默认 Agent
+  await act(async () => { host("new-conversation-provider-toggle").props.onPress(); });
+  await act(async () => { host("new-chat-provider-antigravity").props.onPress(); });
+
+  // 进入内联新建工作区并开启 Git Worktree
+  await act(async () => { host("new-conversation-new-workspace").props.onPress(); });
+  await act(async () => { host("new-workspace-name").props.onChangeText("feature-x"); });
+  await act(async () => { host("new-workspace-worktree").props.onPress(); });
+  await act(async () => { await host("new-workspace-submit").props.onPress(); });
+
+  expect(createWorkspace).toHaveBeenCalledWith({
+    source: { kind: "worktree", projectId: "p1", cwd: "/tmp/alpha", action: "branch-off" },
+    title: "feature-x",
+    idempotencyKey: expect.any(String),
+  });
+  expect(createAgent).toHaveBeenCalledWith({
+    config: { provider: "antigravity/antigravity-m1" },
+    idempotencyKey: expect.any(String),
+  });
+  expect(onCreated).toHaveBeenCalledExactlyOnceWith("agent-fresh");
+});
+
+it("看板内按 Shift+N 触发新建对话，输入框输入时忽略", async () => {
+  const listeners = new Set<(event: KeyboardEvent) => void>();
+  const rootNode = { contains: () => true, querySelector: () => null };
+  const doc = {
+    body: { tagName: "BODY" },
+    activeElement: { tagName: "BODY" } as Record<string, unknown>,
+    addEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.add(fn),
+    removeEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.delete(fn),
+  };
+  vi.stubGlobal("document", doc);
+  const onTrigger = vi.fn();
+  const rootRef = { current: rootNode as never };
+  await act(async () => {
+    renderer = TestRenderer.create(<NewConversationShortcutHandler active rootRef={rootRef} onTrigger={onTrigger} />);
+  });
+
+  const fire = (overrides: Record<string, unknown> = {}) => {
+    const event = {
+      key: "N", code: "KeyN", shiftKey: true, metaKey: false, ctrlKey: false, altKey: false,
+      isComposing: false, defaultPrevented: false, repeat: false,
+      preventDefault: vi.fn(), stopPropagation: vi.fn(),
+      ...overrides,
+    } as unknown as KeyboardEvent;
+    for (const fn of listeners) fn(event);
+    return event;
+  };
+
+  // 普通状态下 Shift+N 触发
+  const ok = fire();
+  expect(onTrigger).toHaveBeenCalledTimes(1);
+  expect(ok.preventDefault).toHaveBeenCalledOnce();
+
+  // 光标在输入框里时，不劫持大写 N 输入
+  doc.activeElement = { tagName: "TEXTAREA", isContentEditable: false };
+  const ignored = fire();
+  expect(onTrigger).toHaveBeenCalledTimes(1);
+  expect(ignored.preventDefault).not.toHaveBeenCalled();
+});
+
+it("加载可用 Agent 时等待懒加载并兜底 listAvailable，跳过已停用服务", async () => {
+  const ready = await loadReadyProviders({
+    providers: {
+      snapshot: async () => ({ entries: [
+        { provider: "codex", enabled: true, status: "loading", label: "Codex" },
+      ] }),
+      waitForReady: async () => ({ entries: [
+        { provider: "claude", enabled: false, status: "available", label: "Claude" },
+        { provider: "codex", status: "available", label: "Codex" },
+        { provider: "copilot", enabled: true, status: "unavailable", label: "Copilot" },
+      ] }),
+    } as never,
+  });
+  expect(ready.map((item) => item.provider)).toEqual(["codex"]);
+
+  const fallback = await loadReadyProviders({
+    providers: {
+      snapshot: async () => ({ entries: [
+        { provider: "claude", enabled: false, status: "unavailable", label: "Claude" },
+        { provider: "pi", enabled: true, status: "error", label: "Pi" },
+      ] }),
+      listAvailable: async () => ({ providers: [
+        { provider: "claude", available: true },
+        { provider: "pi", available: true },
+      ] }),
+    } as never,
+  });
+  expect(fallback).toEqual([{ provider: "pi", label: "Pi", models: undefined }]);
+});
+
+it("极简入口支持方向键切换与回车直接创建对话，Esc 逐级清空并关闭", async () => {
+  const listeners = new Set<(event: KeyboardEvent) => void>();
+  vi.stubGlobal("document", {
+    addEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.add(fn),
+    removeEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.delete(fn),
+  });
+  const createAgent = vi.fn().mockResolvedValue({ id: "agent-kbd" });
+  const ref = vi.fn((id: string) => ({ id, agents: { create: createAgent } }));
+  const board = {
+    hostId: "local-kbd", hosts: { options: [] }, language: "zh",
+    params: { workspaceIds: [], providers: [] },
+    tasks: {
+      lanes: emptyLanes(),
+      workspaces: [
+        { id: "ws-1", projectId: "p1", projectName: "Alpha", name: "first" },
+        { id: "ws-2", projectId: "p2", projectName: "Beta", name: "second" },
+      ],
+    },
+    paseo: {
+      projects: { list: async () => ({ projects: [] }) },
+      providers: {
+        snapshot: async () => ({ entries: [{ provider: "codex", enabled: true, status: "available", label: "Codex" }] }),
+        listModels: async () => ({ models: [{ id: "m1", isDefault: true }] }),
+      },
+      workspaces: { ref },
+    },
+  } as unknown as BoardController;
+  const onClose = vi.fn();
+  const onCreated = vi.fn();
+  await act(async () => {
+    renderer = TestRenderer.create(
+      <NewConversationPicker board={board} theme={theme} anchor="shortcut" topOffset={60} onClose={onClose} onCreated={onCreated} />,
+    );
+  });
+
+  const pressKey = async (key: string) => {
+    const event = {
+      key, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false,
+      isComposing: false, repeat: false, target: null,
+      preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    await act(async () => { for (const fn of listeners) fn(event); });
+    return event;
+  };
+
+  // 先输入搜索词，按一次 Esc 清空搜索但不关闭，再按一次 Esc 才关闭
+  await act(async () => { host("new-conversation-search").props.onChangeText("beta"); });
+  await pressKey("Escape");
+  expect(host("new-conversation-search").props.value).toBe("");
+  expect(onClose).not.toHaveBeenCalled();
+
+  // 下移到第二个工作区并回车直接开聊
+  await pressKey("ArrowDown");
+  await pressKey("Enter");
+  expect(ref).toHaveBeenCalledWith("ws-2");
+  expect(onCreated).toHaveBeenCalledExactlyOnceWith("agent-kbd");
 });
