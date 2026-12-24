@@ -23,12 +23,12 @@ function readNative(key: string): Promise<string | null> {
   return new Promise((resolve, reject) => nativeStorage().multiGet([key], (errors, values) => errors?.length ? reject(new Error("Could not read device Tasks preferences")) : resolve(values?.[0]?.[1] ?? null)));
 }
 
-/** The board's own device storage, for hosts without device settings (Paseo 0.14 and 0.15). */
-function legacyStorage(): DevicePreferenceStorage {
-  if (Platform.OS === "web") return { read: () => readDevicePreference(LEGACY_BOARD_KEY), write: (value) => writeDevicePreference(LEGACY_BOARD_KEY, value) };
+/** 独立的本机记录，不经过主机的共享设置。 */
+export function devicePreferenceStorage(key: string): DevicePreferenceStorage {
+  if (Platform.OS === "web") return { read: () => readDevicePreference(key), write: (value) => writeDevicePreference(key, value) };
   return {
-    read: () => readNative(LEGACY_BOARD_KEY),
-    write: (value) => new Promise((resolve, reject) => nativeStorage().multiSet([[LEGACY_BOARD_KEY, value]], (errors) => errors?.length ? reject(new Error("Could not save device Tasks preferences")) : resolve())),
+    read: () => readNative(key),
+    write: (value) => new Promise((resolve, reject) => nativeStorage().multiSet([[key, value]], (errors) => errors?.length ? reject(new Error("Could not save device Tasks preferences")) : resolve())),
   };
 }
 
@@ -118,7 +118,7 @@ function sharedLegacyStore(): DeviceTasksStore {
   const holder = globalThis as Record<string, unknown>;
   const existing = holder[LEGACY_RUNTIME_KEY] as (LegacyStore & Partial<DeviceTasksStore>) | undefined;
   if (!existing) {
-    const store = createDeviceTasksStore(legacyStorage());
+    const store = createDeviceTasksStore(devicePreferenceStorage(LEGACY_BOARD_KEY));
     holder[LEGACY_RUNTIME_KEY] = store;
     return store;
   }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { connectHostDaemon } from "./tasks/provider-subagents";
 import { isNewerVersion, updateCheckRpc } from "../shared/update-check";
 
@@ -42,16 +42,28 @@ const registrySchema = z.object({
 const installationSchema = z.object({
   identity: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("git"), remote: z.string(), registry: z.object({ url: z.string(), id: z.string() }).optional() }),
-    z.object({ kind: z.literal("directory") }),
+    z.object({ kind: z.literal("directory"), path: z.string().optional() }),
     z.object({ kind: z.literal("npm") }),
   ]),
   currentRevision: z.string().optional(),
 });
 
 const version = z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
-const releasesSchema = z.object({
-  releases: z.array(z.object({ hash: sha, version, build: z.number().int().min(100_000_000_000).max(999_999_999_999) })),
-});
+const release = z.object({ hash: sha, version, build: z.number().int().min(100_000_000_000).max(999_999_999_999) });
+const releasesSchema = z.object({ releases: z.array(release) });
+
+// Plus 的 HEAD 包含本地提交，不能用它去查官方版本表。基础版本随升级提交一起更新、回滚。
+async function installedSource(installation: z.output<typeof installationSchema>) {
+  const { identity } = installation;
+  if (identity.kind === "directory") {
+    if (!identity.path || !isAbsolute(identity.path) || /[\r\n]/.test(identity.path)) return "local";
+    const base = release.parse(JSON.parse(await readFile(join(identity.path, "server/plus-base.json"), "utf8")));
+    return { source: "plus", directory: identity.path, current: base.hash, base } as const;
+  }
+  if (identity.kind !== "git" || !/^(https:\/\/github\.com\/RoundRedDot\/better-paseo(?:\.git)?|git@github\.com:RoundRedDot\/better-paseo(?:\.git)?)$/i.test(identity.remote)) return "unsupported";
+  if (identity.registry && (identity.registry.url !== "https://plugins.paseo.sh" || identity.registry.id !== "roundreddot/better-paseo")) return "unsupported";
+  return { source: identity.registry ? "registry" : "git", current: sha.parse(installation.currentRevision) } as const;
+}
 const notesSchema = z.object({
   versionNotes: z.array(z.object({ version, build: z.number().int().min(100_000_000_000).max(999_999_999_999), zh: z.array(z.string().min(1)).min(1), en: z.array(z.string().min(1)).min(1), markdown: z.object({ zh: z.string().min(1), en: z.string().min(1) }).optional() }))
     .refine((entries) => new Set(entries.map((entry) => `${entry.version}:${entry.build}`)).size === entries.length),
@@ -60,7 +72,7 @@ type Notes = { status: "available"; releases: Array<{ version: string; zh: strin
 
 type Versions = { status: "available"; current: string | null; latest: string | null; currentBuild: number | null; latestBuild: number | null } | { status: "unavailable" };
 
-type State = { state: "idle" | "checking" | "failed" | "local" | "unsupported" } | { state: "done"; source: "registry" | "git"; current: string; latest: string; matches: boolean; checkedAt: number; notes: Notes; versions: Versions };
+type State = { state: "idle" | "checking" | "failed" | "local" | "unsupported" } | { state: "done"; source: "registry" | "git" | "plus"; directory?: string; current: string; latest: string; matches: boolean; checkedAt: number; notes: Notes; versions: Versions };
 
 export function createUpdateCheck(deps = { fetchVersion: fetch, connect: connectHostDaemon }, cachePath?: string) {
   let state: State = { state: "idle" };
@@ -84,11 +96,10 @@ export function createUpdateCheck(deps = { fetchVersion: fetch, connect: connect
         if (!client) return;
         try {
           const daemon = client as typeof client & { listPlugins(): Promise<Array<{ id: string; installation?: unknown }>> };
-          const installation = installationSchema.parse((await daemon.listPlugins()).find((entry) => entry.id === "better-paseo")?.installation);
-          if (installation.identity.kind !== "git" || installation.currentRevision !== cache.state.current ||
-              (cache.state.source === "registry") !== !!installation.identity.registry ||
-              !/^(https:\/\/github\.com\/RoundRedDot\/better-paseo(?:\.git)?|git@github\.com:RoundRedDot\/better-paseo(?:\.git)?)$/i.test(installation.identity.remote) ||
-              (installation.identity.registry && (installation.identity.registry.url !== "https://plugins.paseo.sh" || installation.identity.registry.id !== "roundreddot/better-paseo"))) return;
+          const installation = installationSchema.parse((await daemon.listPlugins()).find((entry) => entry.id === "better-paseo-plus")?.installation);
+          const installed = await installedSource(installation);
+          if (typeof installed === "string" || installed.current !== cache.state.current || installed.source !== cache.state.source ||
+              installed.directory !== cache.state.directory) return;
         } finally {
           await client.close().catch(() => {});
         }
@@ -111,21 +122,13 @@ export function createUpdateCheck(deps = { fetchVersion: fetch, connect: connect
       const latest = registrySchema.parse(await readJson(response)).artifact.commit;
       stage = "installation";
       const daemon = client as typeof client & { listPlugins(): Promise<Array<{ id: string; installation?: unknown }>> };
-      const plugin = (await daemon.listPlugins()).find((entry) => entry.id === "better-paseo");
-      const current = installationSchema.parse(plugin?.installation);
-      if (current.identity.kind === "directory") {
-        state = { state: "local" };
+      const plugin = (await daemon.listPlugins()).find((entry) => entry.id === "better-paseo-plus");
+      const source = await installedSource(installationSchema.parse(plugin?.installation));
+      if (typeof source === "string") {
+        state = { state: source };
         return;
       }
-      if (current.identity.kind !== "git" || !/^(https:\/\/github\.com\/RoundRedDot\/better-paseo(?:\.git)?|git@github\.com:RoundRedDot\/better-paseo(?:\.git)?)$/i.test(current.identity.remote)) {
-        state = { state: "unsupported" };
-        return;
-      }
-      if (current.identity.registry && (current.identity.registry.url !== "https://plugins.paseo.sh" || current.identity.registry.id !== "roundreddot/better-paseo")) {
-        state = { state: "unsupported" };
-        return;
-      }
-      const revision = sha.parse(current.currentRevision);
+      const { current: revision, base, ...origin } = source;
       let notes: Notes = { status: "unavailable" };
       let versions: Versions = { status: "unavailable" };
       try {
@@ -133,7 +136,7 @@ export function createUpdateCheck(deps = { fetchVersion: fetch, connect: connect
         if (!response.ok) throw new Error("Could not read release information.");
         const { releases } = releasesSchema.parse(await readJson(response));
         const published = releases.find((entry) => entry.hash === latest);
-        const installed = releases.find((entry) => entry.hash === revision);
+        const installed = base ?? releases.find((entry) => entry.hash === revision);
         versions = { status: "available", current: installed?.version ?? null, latest: published?.version ?? null, currentBuild: installed?.build ?? null, latestBuild: published?.build ?? null };
         const recentVersions = published ? [...new Set(releases.filter((entry) => entry.build <= published.build && !isNewerVersion(published.version, entry.version, 0, 0)).map((entry) => entry.version))]
           .sort((a, b) => isNewerVersion(a, b, 0, 0) ? 1 : isNewerVersion(b, a, 0, 0) ? -1 : 0).slice(0, 3) : [];
@@ -150,7 +153,7 @@ export function createUpdateCheck(deps = { fetchVersion: fetch, connect: connect
         notes = recent.length > 0 ? { status: "available", releases: recent } : { status: "missing" };
       } catch {
       }
-      state = { state: "done", source: current.identity.registry ? "registry" : "git", current: revision, latest, matches: revision === latest, checkedAt: Date.now(), notes, versions };
+      state = { state: "done", ...origin, current: revision, latest, matches: revision === latest, checkedAt: Date.now(), notes, versions };
     } finally {
       await client.close().catch(() => {});
     }

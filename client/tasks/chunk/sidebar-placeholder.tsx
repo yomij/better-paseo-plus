@@ -3,6 +3,7 @@ import React from "react";
 import { Platform, View } from "react-native";
 import type { PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { foldOnBoardPress } from "../board/workspace-sidebar";
 import { useTasksSettings } from "../board/enabled";
 import { encodeBoardParams, lastBoardParams } from "../board/params";
 import { BOARD_STRINGS } from "../board/strings";
@@ -42,6 +43,7 @@ export function TasksSidebarPlaceholder(props: PluginSidebarItemProps) {
         onPress={() => {
           requestChunk();
           props.openScreen({ screenId: SCREEN_ID, params: encodeBoardParams(lastBoardParams(props.host.id)) });
+          foldOnBoardPress(props);
         }}
       />
     </View>

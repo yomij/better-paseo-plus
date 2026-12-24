@@ -1,10 +1,11 @@
-import React, { useEffect, useSyncExternalStore, type ComponentProps } from "react";
+import React, { useEffect, useRef, useSyncExternalStore, type ComponentProps } from "react";
 import { View } from "react-native";
 import type { PluginScreenProps, PluginSidebarItemProps, PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { chunkNow, requestChunk, requestChunkLater, subscribeChunk } from "./source";
 import { TasksSidebarPlaceholder } from "./sidebar-placeholder";
 import type { TasksChunk } from "./types";
 import { selectTasksShortcut } from "../open-shortcut";
+import { leaveBoardMode } from "../board/workspace-sidebar";
 import { encodeBoardParams, lastBoardParams } from "../board/params";
 
 /**
@@ -45,6 +46,13 @@ export function TasksBoardScreen(props: PluginScreenProps) {
 
 /** The sidebar's Tasks row: a plain row until the chunk's row, with its counts, can draw. */
 export function TasksSidebarEntry(props: PluginSidebarItemProps) {
+  // 宿主复用面板时，切回对话不一定伴随看板卸载或交叉状态变化。
+  const boardHost = props.currentScreen?.screenId === "tasks" ? props.host.id : null;
+  const previousBoard = useRef(boardHost);
+  useEffect(() => {
+    if (previousBoard.current && previousBoard.current !== boardHost) leaveBoardMode(previousBoard.current);
+    previousBoard.current = boardHost;
+  }, [boardHost]);
   useEffect(() => {
     selectTasksShortcut(() => {
       requestChunk();

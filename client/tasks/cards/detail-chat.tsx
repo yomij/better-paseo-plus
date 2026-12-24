@@ -31,7 +31,7 @@ interface ChatFacts {
 type Chat = ComponentType<{
   hostId: string;
   agentId: string;
-  composer: false;
+  composer?: { controls?: "none" };
   testID: string;
   renderPreviewHeader(facts: ChatFacts): React.ReactNode;
 }>;
@@ -107,6 +107,7 @@ export function DetailChat(props: {
   hostId: string;
   tokens: TaskTokens;
   phone: boolean;
+  headerActions?: React.ReactNode;
   zh: boolean;
   onBack(): void;
   onOpen?(id: string, via?: TaskHost): void;
@@ -119,7 +120,7 @@ export function DetailChat(props: {
   ), [card.provider, hostId, tokens]);
   if (!AgentChat) return null;
   const tabLabel = zh ? "打开标签页" : "Open in tab";
-  const hint = zh ? "对话预览 · 不自动标为已读" : "Preview · Keeps unread status";
+  const hint = zh ? "在这里发送的消息会进入工作区的同一段对话" : "Messages go to the same conversation as in the workspace";
   const rootProps = phone ? pluginRoot : surfaceProps(pluginRoot, sidebarPreview);
   const bleed = useContext(SidebarFileBleedContext);
   // The board's own panel sits underneath this preview inside a modal, a board
@@ -127,27 +128,32 @@ export function DetailChat(props: {
   const ownDrawer = phone || !bleed || bleed.inPlace === true;
   const content = (
     <View {...rootProps} ref={pageRef} testID="detail-chat-page" style={{ flex: 1, minHeight: 0, backgroundColor: phone ? tokens.card.background : undefined }}>
-      <View style={{ flexDirection: "row", alignItems: "center", zIndex: 1, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: tokens.card.border }}>
-        <ChatLink label={zh ? "← 消息" : "← Messages"} tip={zh ? "返回消息 (Backspace / Esc)" : "Back to messages (Backspace / Esc)"}
-          testID="detail-chat-back" tokens={tokens} onPress={onBack} />
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: tokens.foreground, fontSize: F.base, fontWeight: "600" }}>{card.title}</Text>
-        <Pressable testID="detail-chat-info" accessibilityRole="button" accessibilityLabel={hint}
-          {...tipProps(showInfo ? undefined : hint)}
-          onPress={() => setShowInfo((shown) => !shown)}
-          onFocus={(event) => {
-            if (Platform.OS === "web" && (event.currentTarget as unknown as Element).matches(":focus-visible")) setShowInfo(true);
-          }}
-          onBlur={() => setShowInfo(false)}
-          style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
-          <ui.Icon name="Info" size={16} color={showInfo ? tokens.foreground : tokens.foregroundMuted} />
-        </Pressable>
+      <View testID="detail-chat-header" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", zIndex: 1, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: tokens.card.border }}>
+        {/* 窄侧栏放不下时让操作整组换行，给返回入口和任务标题留出空间。 */}
+        <View style={{ flexDirection: "row", alignItems: "center", flexGrow: 1, flexBasis: 0, minWidth: props.headerActions ? 196 : 0 }}>
+          <ChatLink label={zh ? "← 详情" : "← Details"} tip={zh ? "返回详情 (Backspace / Esc)" : "Back to details (Backspace / Esc)"}
+            testID="detail-chat-back" tokens={tokens} onPress={onBack} />
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: tokens.foreground, fontSize: F.base, fontWeight: "600" }}>{card.title}</Text>
+          <Pressable testID="detail-chat-info" accessibilityRole="button" accessibilityLabel={hint}
+            {...tipProps(showInfo ? undefined : hint)}
+            onPress={() => setShowInfo((shown) => !shown)}
+            onFocus={(event) => {
+              if (Platform.OS === "web" && (event.currentTarget as unknown as Element).matches(":focus-visible")) setShowInfo(true);
+            }}
+            onBlur={() => setShowInfo(false)}
+            style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}>
+            <ui.Icon name="Info" size={16} color={showInfo ? tokens.foreground : tokens.foregroundMuted} />
+          </Pressable>
+        </View>
+        {props.headerActions}
         {showInfo ? <View pointerEvents="none" testID="detail-chat-tip" style={{ position: "absolute", top: "100%", marginTop: 4,
           right: 6, maxWidth: "96%", paddingHorizontal: 8, paddingVertical: 4, ...tipChrome(props.theme) }}>
           <Text style={{ color: tokens.foreground, fontSize: F.sm, lineHeight: HOST_LINE.sm }}>{hint}</Text>
         </View> : null}
       </View>
       <View style={{ flex: 1, minHeight: 0 }} onTouchStart={showInfo ? () => setShowInfo(false) : undefined}>
-        <AgentChat hostId={hostId} agentId={card.id} composer={false} testID="detail-chat" renderPreviewHeader={renderPreviewHeader} />
+        {/* 不指定 composer 时，Paseo 使用原生对话输入框，并按主机和会话管理消息与草稿。 */}
+        <AgentChat hostId={hostId} agentId={card.id} testID="detail-chat" renderPreviewHeader={renderPreviewHeader} />
       </View>
       {phone && props.onOpen ? (
         <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderColor: tokens.card.border }}>

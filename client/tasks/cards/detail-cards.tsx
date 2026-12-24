@@ -503,7 +503,7 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
     });
   }, [chrome, tabs, scrollHeader]);
   if (props.tabs) {
-    const chatLabel = props.language === "zh" ? "查看完整对话" : "View full conversation";
+    const chatLabel = props.language === "zh" ? "继续对话" : "Continue conversation";
     const chatLink = chatHost ? (
       <HoverControl base={tokens.card.background} foreground={tokens.foreground} accessibilityRole="button"
         testID="detail-chat-open" {...tipProps(chatLabel)} hitSlop={{ top: 6, bottom: 6 }} onPress={() => props.chat?.setPreview(true)}
@@ -513,15 +513,20 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
         </Text>
       </HoverControl>
     ) : null;
-    const chat = props.chat?.preview && chatHost ? (
-      <DetailChat theme={props.theme} card={card} hostId={chatHost} tokens={tokens} zh={props.language === "zh"} phone={!!props.compact}
-        onBack={() => props.chat?.setPreview(false)} onOpen={props.onOpen} />
-    ) : null;
-    const sidebarChat = !props.compact && chat;
     const openFromPreview: TaskDetailCardsProps["onOpen"] = props.onOpen && ((...args) => {
       props.chat?.setPreview(false);
       props.onOpen?.(...args);
     });
+    const actionsInHeader = Platform.OS === "web" && !props.compact && props.actions !== false;
+    const chat = props.chat?.preview && chatHost ? (
+      <DetailChat theme={props.theme} card={card} hostId={chatHost} tokens={tokens} zh={props.language === "zh"} phone={!!props.compact}
+        onBack={() => props.chat?.setPreview(false)} onOpen={props.onOpen}
+        // 审批由原生对话处理，标题栏只保留任务操作，避免出现两套审批按钮。
+        headerActions={actionsInHeader ? (
+          <DetailActionBar {...props} sidebar header onOpen={openFromPreview} onClose={props.onSheetClose} permissionButtons={undefined} />
+        ) : null} />
+    ) : null;
+    const sidebarChat = !props.compact && chat;
     const messages: DetailSection[] = order.filter((section) => section === "prompt" || section === "human" || section === "message");
     // Info mounts on its first visit, then stays. Mounted with the card, the
     // hidden page took about a third of a touch card's render on an Android
@@ -647,8 +652,9 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
           </>
         )}
         </SummaryBody>
-        {sidebarChat}
-        {props.actions !== false && (!questionInHeader || sidebarChat) ? (
+        {/* 抽屉始终按全高排版，半展开时要扣掉屏幕外的高度，否则输入框会跟着沉到底部。 */}
+        {sidebarChat ? <SheetScrollRoom><NoComposerContext.Provider value={false}>{sidebarChat}</NoComposerContext.Provider></SheetScrollRoom> : null}
+        {props.actions !== false && (sidebarChat ? !actionsInHeader : !questionInHeader) ? (
           <SheetFoot card={tabletSheet ? undefined : { background: tokens.card.background, border: tokens.card.border, radius: DETAIL_CARD.radius }}>
             <View testID="detail-action-bar-frame" style={{ paddingBottom: tabletSheet && Platform.OS === "android" ? 6 : 10 }}>
               <EdgeActionBar
@@ -668,7 +674,7 @@ function TaskDetailContent(given: TaskDetailCardsProps) {
           </SheetFoot>
         ) : null}
       </View>
-      {props.compact ? chat : null}
+      {props.compact ? <NoComposerContext.Provider value={false}>{chat}</NoComposerContext.Provider> : null}
     </>;
   }
   if (props.columns) {
@@ -2519,6 +2525,7 @@ export function DetailActionBar(props: {
   horizontalInset?: number;
   /** The page still runs under this bar, so it casts the same edge the tabs do. */
   contentUnder?: boolean;
+  header?: boolean;
   /** Only the task's controls (Stop, Open, Close), above a waiting request whose section holds its answers. */
   controlsOnly?: boolean;
 }) {
@@ -2547,7 +2554,7 @@ export function DetailActionBar(props: {
     ? { card, text: cardText.details.tabOpen } : undefined;
   // Deny first, allow last: the main button sits under the thumb.
   const ordered = [...respond].sort((a, b) => (a.action.behavior === "allow" ? 1 : 0) - (b.action.behavior === "allow" ? 1 : 0));
-  const pairedOpen = !!props.onClose && (ownOpen || parentOpens) && !answer;
+  const pairedOpen = !props.header && !!props.onClose && (ownOpen || parentOpens) && !answer;
   if (props.controlsOnly) {
     // An unknown request's "Answer" already opens the tab.
     const showOpen = !buttons.some((button) => button.kind === "open");
@@ -2560,8 +2567,18 @@ export function DetailActionBar(props: {
       </ActionRow>
     );
   }
+  const buttonProps = { smallTablet: props.smallTablet, sidebar: props.sidebar, tokens, square: props.header };
   return (
-    <ActionRow testID="detail-action-bar" style={{ paddingHorizontal: props.horizontalInset ?? 12, paddingTop: (props.smallTablet ? 6 : 10) + (Platform.OS === "web" ? 0 : 4), paddingBottom: Platform.OS === "web" || props.flushBottom ? 0 : 4, alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: tokens.border, zIndex: props.contentUnder ? 1 : undefined, boxShadow: props.contentUnder ? scrollEdgeShadow(tokens.isDark, "up") : undefined, ...(props.onClose ? { flexWrap: "wrap", justifyContent: "flex-end" } : null) }}>
+    <ActionRow testID="detail-action-bar" gap={props.header ? 4 : undefined} style={props.header ? {
+      width: "auto", maxWidth: "100%", alignSelf: "center", alignItems: "center", marginLeft: "auto",
+      paddingHorizontal: 6, paddingVertical: 5, flexWrap: "wrap", justifyContent: "flex-end",
+    } : {
+      paddingHorizontal: props.horizontalInset ?? 12, paddingTop: (props.smallTablet ? 6 : 10) + (Platform.OS === "web" ? 0 : 4),
+      paddingBottom: Platform.OS === "web" || props.flushBottom ? 0 : 4, alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: tokens.border, zIndex: props.contentUnder ? 1 : undefined,
+      boxShadow: props.contentUnder ? scrollEdgeShadow(tokens.isDark, "up") : undefined,
+      ...(props.onClose ? { flexWrap: "wrap", justifyContent: "flex-end" } : null),
+    }}>
       {asking ? (
         <>
           {ordered.map((button) => (
@@ -2589,8 +2606,7 @@ export function DetailActionBar(props: {
       ) : (
         <>
           {stop && props.stop ? (
-            <BarButton smallTablet={props.smallTablet} sidebar={props.sidebar}
-              tokens={tokens}
+            <BarButton {...buttonProps}
               icon={props.stop.phase === "confirming" ? CONFIRM_STOP_ICON : "Power"}
               look="danger"
               label={stop}
@@ -2601,8 +2617,7 @@ export function DetailActionBar(props: {
             />
           ) : null}
           {read ? (
-            <BarButton smallTablet={props.smallTablet} sidebar={props.sidebar}
-              tokens={tokens}
+            <BarButton {...buttonProps}
               icon="CheckCheck"
               look={card.status === "failed" ? "plain" : "read"}
               label={cardText.markRead}
@@ -2614,8 +2629,7 @@ export function DetailActionBar(props: {
             />
           ) : null}
           {unread ? (
-            <BarButton smallTablet={props.smallTablet} sidebar={props.sidebar}
-              tokens={tokens}
+            <BarButton {...buttonProps}
               glyph={(color, size) => <UnreadIcon size={size} color={color} />}
               look="unread"
               label={cardText.markUnread}
@@ -2626,8 +2640,7 @@ export function DetailActionBar(props: {
             />
           ) : null}
           {archive ? (
-            <BarButton smallTablet={props.smallTablet} sidebar={props.sidebar}
-              tokens={tokens}
+            <BarButton {...buttonProps}
               icon="Archive"
               look="archive"
               label={cardText.details.archive}
@@ -2642,8 +2655,7 @@ export function DetailActionBar(props: {
             const block = remoteUnarchiveBlocked(card);
             const tip = block === "archived" ? cardText.details.unarchiveSwitchHost : block === "missing_workspace" ? cardText.details.unarchiveSwitchHostGeneric : undefined;
             return (
-              <BarButton smallTablet={props.smallTablet} sidebar={props.sidebar}
-                tokens={tokens}
+              <BarButton {...buttonProps}
                 icon="ArchiveRestore"
                 label={cardText.details.unarchive}
                 tip={tip}
@@ -2656,12 +2668,12 @@ export function DetailActionBar(props: {
             );
           })() : null}
           {parentOpens ? (
-            pairedOpen && !ownOpen ? null : <BarButton smallTablet={props.smallTablet} sidebar={props.sidebar} tokens={tokens} look="primary" keepLabel={false} icon="CornerLeftUp" label={cardText.openParent} grow={pairedOpen ? false : undefined} onPress={() => openParentOf(card, onOpen)} testID="detail-bar-open-parent" />
+            pairedOpen && !ownOpen ? null : <BarButton {...buttonProps} look="primary" keepLabel={false} icon="CornerLeftUp" label={cardText.openParent} grow={pairedOpen ? false : undefined} onPress={() => openParentOf(card, onOpen)} testID="detail-bar-open-parent" />
           ) : null}
-          {ownOpen && !pairedOpen ? <OpenBarButton smallTablet={props.smallTablet} sidebar={props.sidebar} tokens={tokens} look="primary" keepLabel={false} arrow tabHint={tabHint} label={openText} onPress={open} testID="detail-bar-open" /> : null}
+          {ownOpen && !pairedOpen ? <OpenBarButton {...buttonProps} look="primary" keepLabel={false} arrow tabHint={tabHint} label={openText} onPress={open} testID="detail-bar-open" /> : null}
         </>
       )}
-      {pairedOpen && props.onClose ? <SheetOpenClose tabHint={tabHint} tokens={tokens} sidebar={props.sidebar} smallTablet={props.smallTablet} openLabel={ownOpen ? openText : cardText.openParent} parent={!ownOpen} onOpen={ownOpen ? open : () => openParentOf(card, onOpen)} closeLabel={props.strings.close} onClose={props.onClose} /> : props.onClose ? <BarButton smallTablet={props.smallTablet} sidebar={props.sidebar} tokens={tokens} icon="X" label={props.strings.close} grow={false} onPress={props.onClose} testID="detail-bar-close" /> : null}
+      {pairedOpen && props.onClose ? <SheetOpenClose tabHint={tabHint} tokens={tokens} sidebar={props.sidebar} smallTablet={props.smallTablet} openLabel={ownOpen ? openText : cardText.openParent} parent={!ownOpen} onOpen={ownOpen ? open : () => openParentOf(card, onOpen)} closeLabel={props.strings.close} onClose={props.onClose} /> : props.onClose ? <BarButton {...buttonProps} icon="X" label={props.strings.close} grow={false} onPress={props.onClose} testID="detail-bar-close" /> : null}
     </ActionRow>
   );
 }
@@ -2738,7 +2750,7 @@ function BarButton(props: { tokens: TaskTokens; icon?: string; glyph?: (color: s
       accessibilityRole="button"
       accessibilityLabel={props.label}
       hitSlop={Platform.OS !== "web" ? 4 : undefined}
-      {...tipProps(props.tip)}
+      {...tipProps(props.tip ?? (square ? props.label : undefined))}
       accessibilityState={disabled ? { disabled: true, busy: props.busy === true } : undefined}
       disabled={disabled}
       onPress={props.onPress}

@@ -21,7 +21,7 @@ import type {
 import { doneWindowMs, type DoneWindow } from "../../../shared/tasks-settings";
 import type { LastTurn } from "../../../shared/turn-usage-rpc";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
-import type { ParentOrigin, ProviderSubagent, tasksSyncRpc } from "../../../shared/tasks-rpc";
+import type { ParentOrigin, ProviderSubagent, tasksReadsRpc, tasksSyncRpc } from "../../../shared/tasks-rpc";
 import { footerModel } from "../../state/footer-model";
 import { MARK_IDS } from "../../components/marks";
 import { normalizeProvider } from "../../components/provider-logo";
@@ -185,7 +185,7 @@ export interface TasksHandle extends TasksSnapshot {
    */
   resolveParent(agentId: string, via?: TaskHost): void;
   /** Read the parent again, as after an unarchive: whether it is archived, or null when it is gone. */
-  refreshParent(agentId: string): Promise<boolean | null>;
+  refreshParent(agentId: string, onRestored?: (card: TaskCard) => void): Promise<boolean | null>;
   /** Read the server's read marks again, as after a Mark read. */
   refreshReads(): void;
   /** Read the server's unread marks again, as after a Mark unread. */
@@ -700,13 +700,18 @@ export function setSubagentLoader(next: SubagentLoader | null): void {
 }
 
 /** `tasks.reads`: the agents marked read from a board, with when. */
-export type ReadMarksLoader = () => Promise<Array<{ agentId: string; readAt: string; failureKeys?: string[] }>>;
+type ReadSnapshot = RpcOutput<typeof tasksReadsRpc>;
+export type ReadMarksLoader = () => Promise<ReadSnapshot | ReadSnapshot["reads"]>;
 
-let readMarksLoader: ReadMarksLoader | null = null;
+let readMarksLoader: (() => Promise<ReadSnapshot>) | null = null;
 
 /** `contribute` sets the loader; the marks are read with the subagents and after a Mark read. */
 export function setReadMarksLoader(next: ReadMarksLoader | null): void {
-  readMarksLoader = next;
+  // 兼容只返回已读数组的加载器；未返回待继续字段时保留上一次成功快照。
+  readMarksLoader = next && (async () => {
+    const result = await next();
+    return Array.isArray(result) ? { reads: result } : result;
+  });
 }
 
 /** `tasks.unreads`: the agents marked unread from a board, with when. */
@@ -923,7 +928,11 @@ function archivedOrderAt(card: TaskCard): string {
 
 /** A lane's default order: waiting and running oldest first, the rest newest first. Archived is by archive time. */
 export function laneCompare(lane: LaneId): (left: TaskCard, right: TaskCard) => number {
-  if (lane === "needs_input") return (left, right) => timestamp(left.timing.attentionAt, Number.POSITIVE_INFINITY) - timestamp(right.timing.attentionAt, Number.POSITIVE_INFINITY);
+  if (lane === "needs_input") return (left, right) => {
+    // 默认让真实阻塞的请求排在手动跟进、空对话之前，再按等待时间排列。
+    const manual = Number(!!(left.awaitingNextMessage || left.awaitingFirstMessage)) - Number(!!(right.awaitingNextMessage || right.awaitingFirstMessage));
+    return manual || timestamp(left.timing.attentionAt, Number.POSITIVE_INFINITY) - timestamp(right.timing.attentionAt, Number.POSITIVE_INFINITY);
+  };
   if (lane === "running") return (left, right) => timestamp(left.timing.turnStartedAt, Number.POSITIVE_INFINITY) - timestamp(right.timing.turnStartedAt, Number.POSITIVE_INFINITY);
   if (lane === "review") return (left, right) => timestamp(right.timing.attentionAt ?? right.timing.updatedAt, Number.NEGATIVE_INFINITY) - timestamp(left.timing.attentionAt ?? left.timing.updatedAt, Number.NEGATIVE_INFINITY);
   if (lane === "done") return (left, right) => timestamp(settledAt(right.timing), Number.NEGATIVE_INFINITY) - timestamp(settledAt(left.timing), Number.NEGATIVE_INFINITY);
@@ -1160,7 +1169,9 @@ export function withActiveSubtasks(card: TaskCard): TaskCard {
   const failed = card.status === "failed";
   // A waiting count alone does not override a failure, even after it is marked read.
   const waiting = !failed && !card.error && (card.waitingOn ?? 0) > 0;
-  if (!waiting && !card.children.some((child) => child.status === "running" || (!failed && child.status === "needs_input"))) return card;
+  // 手动待继续不阻塞执行：子对话仍显示在待输入，但父任务不因此变成运行中。
+  const activeChild = card.children.some((child) => child.status === "running" || (!failed && child.status === "needs_input" && !child.awaitingNextMessage));
+  if (!waiting && !activeChild) return card;
   return { ...card, lane: "running", status: "running", readable: false, waitingOnSubtasks: true, ...(failed ? { failedWhileWaiting: true } : null) };
 }
 
@@ -1217,6 +1228,8 @@ function shallowCardEqual(left: TaskCard | undefined, right: TaskCard): boolean 
     left.thinkingLabel === right.thinkingLabel &&
     left.modeLabel === right.modeLabel &&
     left.scheduled === right.scheduled &&
+    left.awaitingFirstMessage === right.awaitingFirstMessage &&
+    left.awaitingNextMessage === right.awaitingNextMessage &&
     left.error === right.error &&
     left.errorOccurredAt === right.errorOccurredAt &&
     left.stoppedManually === right.stoppedManually &&
@@ -1473,7 +1486,7 @@ interface TaskStore {
   setArchivedLane(on: boolean): void;
   loadMoreDone(window: DoneWindow): void;
   resolveParent(id: string): void;
-  refreshParent(id: string): Promise<boolean | null>;
+  refreshParent: TasksHandle["refreshParent"];
   refreshReads(): void;
   refreshUnreads(): void;
   refreshSubagentArchives(): void;
@@ -1658,6 +1671,7 @@ function createStore(api: PaseoApi): TaskStore {
   let subagentMarksInitialized = false;
   /** The server's read marks (`tasks.reads`), as epoch ms by agent. */
   const readMarks = new Map<string, ReadMark>();
+  let continuationMarks = new Map<string, string>();
   /** The server's unread marks (`tasks.unreads`), as epoch ms by agent. */
   const unreadMarks = new Map<string, number>();
   /** The server's provider subagent archive marks (`tasks.subagent-archives`), as ISO timestamps by key. */
@@ -1918,7 +1932,7 @@ function createStore(api: PaseoApi): TaskStore {
   function hasActiveBackgroundChildren(id: string): boolean {
     return [...childrenByParent.get(id) ?? []].some((childId) => {
       const child = cards.get(childId) ?? baseCards.get(childId);
-      return child !== undefined && isBackground(child) && (child.status === "running" || child.status === "needs_input");
+      return child !== undefined && !child.awaitingNextMessage && isBackground(child) && (child.status === "running" || child.status === "needs_input");
     });
   }
 
@@ -2131,19 +2145,19 @@ function createStore(api: PaseoApi): TaskStore {
       return cards.delete(id);
     }
     const archived = archivedRecord(id);
-    const entryForArchive = entries.get(id);
+    const agent = entries.get(id)?.agent;
     let workspaceArchiveState: "archived" | "unknown" | undefined;
-    if (archived && isArchived(entryForArchive!.agent)) {
-      const workspaceId = entryForArchive!.agent.workspaceId;
+    if (archived && isArchived(agent!)) {
+      const workspaceId = agent!.workspaceId;
       if (inArchivedWorkspace(id)) workspaceArchiveState = "archived";
       else if (workspaceId && !workspaces.has(workspaceId)) {
         awaitsWorkspace(id);
         workspaceArchiveState = "unknown";
       }
     }
-    const archivedKind = archived ? (isArchived(entryForArchive!.agent) ? "agent" : "workspace") : null;
-    const workspaceId = entryForArchive?.agent.workspaceId;
-    const archivedAt = entryForArchive?.agent.archivedAt
+    const archivedKind = archived ? (isArchived(agent!) ? "agent" : "workspace") : null;
+    const workspaceId = agent?.workspaceId;
+    const archivedAt = agent?.archivedAt
       ?? (archivedKind === "workspace" && workspaceId ? workspaces.get(workspaceId)?.archivingAt ?? workspaceArchiveTimes.get(workspaceId) ?? null : null);
     const liveParentId = parentByChild.get(id);
     const originId = liveParentId ? undefined : originByChild.get(id);
@@ -2190,6 +2204,7 @@ function createStore(api: PaseoApi): TaskStore {
                     id: child.id,
                     title: child.title,
                     status: child.status,
+                    ...(child.awaitingNextMessage ? { awaitingNextMessage: true } : null),
                     provider: child.provider,
                     modelLabel: child.modelLabel,
                     thinkingLabel: child.thinkingLabel,
@@ -2206,6 +2221,24 @@ function createStore(api: PaseoApi): TaskStore {
             .sort((left, right) => compareText(left.title, right.title))
         : [],
     }, subagentsByParent.get(id), readMarks, unreadMarks, subagentArchiveMarks), readAt, latestFailure(id)), unreadMarks.get(id), readAt)), archivedKind, workspaceArchiveState);
+    // 等历史回合、子任务和归档状态都合并后再识别空对话。旧会话也可能没有消息时间，
+    // 但只要有执行记录，就不能把它当成刚创建的对话；不改变宿主的 idle 订阅规则。
+    const unprompted = agent?.lastUserMessageAt === null && !agent.activeTurn && !agent.attentionReason;
+    const hasWork = !!turn || !!next.usage || !!next.error || !!next.waitingOn || next.children.length > 0;
+    if (unprompted && !hasWork && base.lane === "done" && next.lane === "done" &&
+        !next.closed && !next.scheduled && !next.parent && !isBackground(next)) {
+      next.lane = "needs_input";
+      next.status = "needs_input";
+      next.awaitingFirstMessage = true;
+    }
+    // 只提升已结束的会话，不覆盖审批、执行、未读或失败。新消息先于清标记的同步到达时也立即失效。
+    const markedAt = continuationMarks.get(id);
+    if (markedAt && next.lane === "done" && !agent?.activeTurn && epoch(markedAt) >= epoch(next.timing.lastUserMessageAt)) {
+      next.lane = "needs_input";
+      next.status = "needs_input";
+      next.awaitingNextMessage = true;
+      next.timing = { ...next.timing, attentionAt: markedAt };
+    }
     const failureAt = latestFailure(id);
     if (Number.isFinite(failureAt)) next.errorOccurredAt = failureAt;
     const previous = cards.get(id);
@@ -2213,7 +2246,9 @@ function createStore(api: PaseoApi): TaskStore {
     cards.set(id, next);
     // A parent's row and lane follow its children's status: a child that
     // starts or stops waiting on its own subtasks reaches up the chain.
-    if (liveParentId && (previous?.status !== next.status || previous?.lane !== next.lane || (previous !== undefined && reachesStop(previous) !== reachesStop(next))) && !refreshingParents.has(liveParentId)) {
+    const activityChanged = previous?.status !== next.status || previous?.lane !== next.lane ||
+      previous?.awaitingNextMessage !== next.awaitingNextMessage || (previous !== undefined && reachesStop(previous) !== reachesStop(next));
+    if (liveParentId && activityChanged && !refreshingParents.has(liveParentId)) {
       refreshingParents.add(id);
       try {
         refreshFinalCard(liveParentId);
@@ -2351,8 +2386,8 @@ function createStore(api: PaseoApi): TaskStore {
     if (wasActive && oldParent) dropIfUnreferenced(oldParent);
     // A prompt after the failure can release a parent held for that failure.
     const subagentMembers = sourceMembers.get(SUBAGENT_KEY);
-    if (subagentsByParent.has(agent.id) && subagentMembers) {
-      if (holdsSubagentParent(agent)) subagentMembers.add(agent.id);
+    if (subagentMembers && (subagentsByParent.has(agent.id) || continuationMarks.has(agent.id) || subagentMembers.has(agent.id))) {
+      if (holdsExtraAgent(agent)) subagentMembers.add(agent.id);
       else if (subagentMembers.delete(agent.id)) {
         // A landing list may still be publishing its members.
         const run = generation;
@@ -2616,7 +2651,7 @@ function createStore(api: PaseoApi): TaskStore {
       // aside for this remove, which says nothing of the agent's state: read it once more.
       if (wasMember && confirmChecks.has(payload.agentId)) confirmAgain.add(payload.agentId);
       // Held for provider subagents, it stays; read it again after the list lets it go.
-      if (sourceMembers.get(SUBAGENT_KEY)?.has(payload.agentId)) fetchSubagentParent(payload.agentId, generation);
+      if (sourceMembers.get(SUBAGENT_KEY)?.has(payload.agentId)) fetchExtraAgent(payload.agentId, generation);
       if (wasMember && memberSetsContaining(payload.agentId).length === 0 && doneConsumers > 0) {
         confirmRemovedAgent(payload.agentId);
       } else if (wasMember) {
@@ -3721,7 +3756,7 @@ function createStore(api: PaseoApi): TaskStore {
         }
         if (run !== generation || sync !== tasksSyncLoader) return;
         batchUpdates(() => {
-          applyAgentMarks(read, result.reads, unread, result.unreads, "agent");
+          applyAgentMarks(read, result, unread, result.unreads, "agent");
           if (result.origins) applyOrigins(result.origins);
         });
         return;
@@ -3767,7 +3802,7 @@ function createStore(api: PaseoApi): TaskStore {
       if (result.subagents) applySubagents(result.version, result.subagents);
       else {
         subagentVersion = result.version;
-        syncSubagentParents();
+        syncExtraAgents();
       }
     } catch {
       // An older server without `tasks.subagents`, or a failed read: no rows until the next one.
@@ -3796,7 +3831,7 @@ function createStore(api: PaseoApi): TaskStore {
         const parent = parentByChild.get(id);
         if (parent) refreshFinalCard(parent);
       }
-      syncSubagentParents();
+      syncExtraAgents();
       notify();
     });
   }
@@ -3858,6 +3893,7 @@ function createStore(api: PaseoApi): TaskStore {
 
   let readRequest = 0;
   let appliedReadRequest = 0;
+  let appliedContinuationRequest = 0;
   let unreadRequest = 0;
   let appliedUnreadRequest = 0;
   let subagentArchiveRequest = 0;
@@ -3877,14 +3913,21 @@ function createStore(api: PaseoApi): TaskStore {
         const parent = parentByChild.get(id);
         if (parent) refreshFinalCard(parent);
       }
-      syncSubagentParents();
+      syncExtraAgents();
       notify();
     });
   }
 
+  function mergeContinuations(marks: NonNullable<ReadSnapshot["continuations"]>, changed: Set<string>) {
+    const next = new Map(marks.map(({ agentId, markedAt }) => [agentId, markedAt]));
+    for (const [id, at] of next) if (continuationMarks.get(id) !== at) changed.add(id);
+    for (const id of continuationMarks.keys()) if (!next.has(id)) changed.add(id);
+    continuationMarks = next;
+  }
+
   /** Replace entries in `readMarks` matching `scope` (`"all"`, `"agent"`, or `"subagent"`). */
   function mergeReadMarks(
-    marks: Array<{ agentId: string; readAt: string; failureKeys?: string[] }>,
+    marks: ReadSnapshot["reads"],
     changed: Set<string>,
     scope: "all" | "agent" | "subagent" = "all",
   ) {
@@ -4021,7 +4064,7 @@ function createStore(api: PaseoApi): TaskStore {
     const changed = new Set<string>();
     if (rLoader && rRes.status === "fulfilled" && rRes.value !== null && rReq >= appliedReadRequest) {
       appliedReadRequest = rReq;
-      mergeReadMarks(rRes.value, changed, "subagent");
+      mergeReadMarks(rRes.value.reads, changed, "subagent");
     }
     if (uLoader && uRes.status === "fulfilled" && uRes.value !== null && uReq >= appliedUnreadRequest) {
       appliedUnreadRequest = uReq;
@@ -4060,14 +4103,19 @@ function createStore(api: PaseoApi): TaskStore {
   }
 
   function applyAgentMarks(
-    read: number, reads: Awaited<ReturnType<ReadMarksLoader>> | null,
+    read: number, snapshot: Pick<RpcOutput<typeof tasksSyncRpc>, "reads" | "continuations"> | null,
     unread: number, unreads: Awaited<ReturnType<UnreadMarksLoader>> | null,
     scope: "agent" | "all",
   ) {
     const changed = new Set<string>();
-    if (reads && read >= appliedReadRequest) {
+    // 轮询中各字段可能独立超时，迟到的旧快照不能撤销刚完成的拖动。
+    if (snapshot?.continuations && read >= appliedContinuationRequest) {
+      appliedContinuationRequest = read;
+      mergeContinuations(snapshot.continuations, changed);
+    }
+    if (snapshot?.reads && read >= appliedReadRequest) {
       appliedReadRequest = read;
-      mergeReadMarks(reads, changed, scope);
+      mergeReadMarks(snapshot.reads, changed, scope);
     }
     if (unreads && unread >= appliedUnreadRequest) {
       appliedUnreadRequest = unread;
@@ -4091,11 +4139,8 @@ function createStore(api: PaseoApi): TaskStore {
     const request = ++readRequest;
     try {
       const marks = await loader();
-      if (run !== generation || request < appliedReadRequest) return;
-      appliedReadRequest = request;
-      const changed = new Set<string>();
-      mergeReadMarks(marks, changed, subagentMarksLoader ? "agent" : "all");
-      applyMarkDelta(changed);
+      if (run !== generation) return;
+      applyAgentMarks(request, marks, 0, null, subagentMarksLoader ? "agent" : "all");
     } catch {
       // An older server without `tasks.reads`, or a failed read: the marks stay as they were.
     }
@@ -4156,30 +4201,34 @@ function createStore(api: PaseoApi): TaskStore {
     }) ?? false;
   }
 
-  function holdsSubagentParent(agent: PaseoAgent): boolean {
-    return !isArchived(agent) && (hasRunningProviderSubagent(agent.id) || failsBySubagent(agent.id, agent.lastUserMessageAt) || hasUnreadProviderSubagent(agent.id) || hasArchivedProviderSubagent(agent.id));
+  function holdsExtraAgent(agent: PaseoAgent): boolean {
+    if (isArchived(agent)) return false;
+    const markedAt = continuationMarks.get(agent.id);
+    if (markedAt && epoch(markedAt) >= epoch(agent.lastUserMessageAt)) return true;
+    return hasRunningProviderSubagent(agent.id) || failsBySubagent(agent.id, agent.lastUserMessageAt) || hasUnreadProviderSubagent(agent.id) || hasArchivedProviderSubagent(agent.id);
   }
 
-  /** Provider subagent cards need their parent even when no agent list holds it. */
-  function syncSubagentParents() {
+  // 已恢复的旧会话可能不在历史首页。与 provider 子任务的父会话共用按 ID 补取、去重和释放机制。
+  function syncExtraAgents() {
     let members = sourceMembers.get(SUBAGENT_KEY);
     if (!members) sourceMembers.set(SUBAGENT_KEY, members = new Set());
     for (const id of [...members]) {
       const entry = entries.get(id);
-      if (entry && holdsSubagentParent(entry.agent)) continue;
+      if (entry && (holdsExtraAgent(entry.agent) || (unreadMarks.has(id) && cards.get(id)?.lane === "review"))) continue;
       members.delete(id);
       dropIfUnreferenced(id);
     }
     let failureBudget = FAILED_SUBAGENT_PARENTS_FETCHED;
-    for (const [id, subagents] of subagentsByParent) {
+    const ids = continuationMarks.size ? new Set([...continuationMarks.keys(), ...subagentsByParent.keys()]) : subagentsByParent.keys();
+    for (const id of ids) {
       const running = hasRunningProviderSubagent(id);
       const unread = hasUnreadProviderSubagent(id);
       const archivedSub = hasArchivedProviderSubagent(id);
-      if (!running && !unread && !archivedSub && !subagents.some(({ status }) => status === "failed")) continue;
+      if (!continuationMarks.has(id) && !running && !unread && !archivedSub && !subagentsByParent.get(id)?.some(({ status }) => status === "failed")) continue;
 
       const entry = entries.get(id);
       if (entry) {
-        if (holdsSubagentParent(entry.agent)) members.add(id);
+        if (holdsExtraAgent(entry.agent)) members.add(id);
         continue;
       }
       if (subagentParentsAsked.has(id) || subagentParentReads.has(id)) continue;
@@ -4188,12 +4237,12 @@ function createStore(api: PaseoApi): TaskStore {
         failureBudget -= 1;
       }
       subagentParentsAsked.add(id);
-      fetchSubagentParent(id, generation);
+      fetchExtraAgent(id, generation);
     }
   }
 
-  /** Keep the refreshed parent only while its current subagents need it. */
-  function fetchSubagentParent(id: string, run: number, owedAttempt?: number) {
+  /** 订阅中的新状态优先于补取结果，已取消的标记不能让旧会话重新出现。 */
+  function fetchExtraAgent(id: string, run: number, owedAttempt?: number) {
     const pending = subagentParentReads.get(id);
     if (pending) {
       pending.again = true;
@@ -4207,13 +4256,13 @@ function createStore(api: PaseoApi): TaskStore {
       // With no record left (news of it came, and nothing kept it), the next poll asks again.
       if (changedSince(id, asked)) {
         finish();
-        if (!entries.has(id) && subagentsByParent.has(id)) subagentParentsAsked.delete(id);
+        if (!entries.has(id) && (subagentsByParent.has(id) || continuationMarks.has(id))) subagentParentsAsked.delete(id);
         else endChasesIfIdle(id);
         return;
       }
       clearParentRetry(`provider-parent:${id}`);
       const members = sourceMembers.get(SUBAGENT_KEY);
-      if (!result || !holdsSubagentParent(result.agent)) {
+      if (!result || !holdsExtraAgent(result.agent)) {
         if (members?.delete(id)) dropIfUnreferenced(id);
       } else {
         members?.add(id);
@@ -4221,7 +4270,7 @@ function createStore(api: PaseoApi): TaskStore {
       }
       if (resetChases(id)) {
         subagentParentReads.delete(id);
-        fetchSubagentParent(id, run, 0);
+        fetchExtraAgent(id, run, 0);
         return;
       }
       finish();
@@ -4231,7 +4280,7 @@ function createStore(api: PaseoApi): TaskStore {
       finish();
       if (owedAttempt !== undefined && !changedSince(id, asked)) {
         retryParentRead(id, `provider-parent:${id}`, caught, owedAttempt, () => {
-          if (!changedSince(id, asked) && subagentsByParent.has(id)) fetchSubagentParent(id, run, owedAttempt + 1);
+          if (!changedSince(id, asked) && (subagentsByParent.has(id) || continuationMarks.has(id))) fetchExtraAgent(id, run, owedAttempt + 1);
         });
         return;
       }
@@ -4242,7 +4291,7 @@ function createStore(api: PaseoApi): TaskStore {
     function finish() {
       const reread = subagentParentReads.get(id)?.again;
       subagentParentReads.delete(id);
-      if (reread && changedSince(id, asked) && sourceMembers.get(SUBAGENT_KEY)?.has(id)) fetchSubagentParent(id, run);
+      if (reread && changedSince(id, asked) && sourceMembers.get(SUBAGENT_KEY)?.has(id)) fetchExtraAgent(id, run);
     }
   }
 
@@ -5116,7 +5165,7 @@ function createStore(api: PaseoApi): TaskStore {
         if (!entries.has(parentId)) subagentParentsAsked.delete(parentId);
       }
     }
-    syncSubagentParents();
+    syncExtraAgents();
     notify();
   }
 
@@ -5312,6 +5361,7 @@ function createStore(api: PaseoApi): TaskStore {
     serverOrigins.clear();
     originsVersion = undefined;
     readMarks.clear();
+    continuationMarks.clear();
     unreadMarks.clear();
     subagentArchiveMarks.clear();
     statusReady = false;
@@ -5745,7 +5795,7 @@ function createStore(api: PaseoApi): TaskStore {
         continue;
       }
       activeParents++;
-      void refreshParent(id, attempt, fromChild ? "child" : "requested").catch((error) => {
+      void refreshParent(id, undefined, attempt, fromChild ? "child" : "requested").catch((error) => {
         if (run === generation) subscriptionError(error);
       }).finally(() => {
         activeParents--;
@@ -5785,7 +5835,7 @@ function createStore(api: PaseoApi): TaskStore {
         refreshFinalCard(id);
         const parent = parentByChild.get(id);
         if (parent) refreshFinalCard(parent);
-        syncSubagentParents();
+        syncExtraAgents();
         notify();
       });
     }
@@ -5828,7 +5878,12 @@ function createStore(api: PaseoApi): TaskStore {
     parentFollowUps.delete(id);
   }
 
-  function refreshParent(id: string, owedAttempt?: number, source: "explicit" | "child" | "requested" = "explicit"): Promise<boolean | null> {
+  function refreshParent(
+    id: string,
+    onRestored?: (card: TaskCard) => void,
+    owedAttempt?: number,
+    source: "explicit" | "child" | "requested" = "explicit",
+  ): Promise<boolean | null> {
     const fromChild = source === "child";
     clearQueuedParent(id);
     if (!resolvedParents.has(id)) resolvedParents.set(id, { title: null, archived: null });
@@ -5837,9 +5892,16 @@ function createStore(api: PaseoApi): TaskStore {
     const read = { asked, pending: true, childUpdated: false };
     latestParentReads.set(id, read);
 
+    // 恢复的旧对话可能不在历史窗口内。只能用当前主机最新卡片决定后续标记，不能覆盖新回合。
+    function notifyRestored(archived: boolean | null) {
+      if (archived !== false || !onRestored || run !== generation || latestParentReads.get(id) !== read) return;
+      const restored = cards.get(id);
+      if (restored && !restored.archived) onRestored(restored);
+    }
+
     function rereadChangedParent() {
       // An explicit refresh needs its answer. A finished worker must give up the reserved slot.
-      if (source === "explicit" || hasActiveBackgroundChildren(id)) return refreshParent(id, owedAttempt, source);
+      if (source === "explicit" || hasActiveBackgroundChildren(id)) return refreshParent(id, onRestored, owedAttempt, source);
       queuedParents.add(id);
       if (owedAttempt !== undefined) parentFollowUps.set(id, owedAttempt);
       else if (fromChild) resolvedParents.delete(id);
@@ -5864,13 +5926,14 @@ function createStore(api: PaseoApi): TaskStore {
         // Releasing the last child invalidated this read. A later search must read it again.
         if (!entries.has(id)) resolvedParents.delete(id);
         endChasesIfIdle(id);
+        notifyRestored(archived);
         return archived;
       }
       clearParentRetry(`parent:${id}`);
       const owed = resetChases(id);
       if (result || owedAttempt !== undefined) {
         resolvedParents.set(id, { title: result?.agent.title?.trim() || null, archived });
-        if (result && !archived && hasActiveBackgroundChildren(id)) updateRecord(result.agent, result.project ?? null);
+        if (result && !archived && (onRestored || hasActiveBackgroundChildren(id))) updateRecord(result.agent, result.project ?? null);
         // An active background child may have kept the previous read's record.
         if (owedAttempt !== undefined && (!result || archived) && entries.has(id)) {
           applyConfirmedAgent(id, result?.agent ?? null, result?.project ?? null);
@@ -5881,6 +5944,7 @@ function createStore(api: PaseoApi): TaskStore {
         notify();
       }
       if (owed && run === generation && latestParentReads.get(id) === read) queueParentFollowUp(id, 0);
+      notifyRestored(archived);
       return archived;
     }, (caught: unknown) => {
       read.pending = false;

@@ -224,6 +224,7 @@ interface HostSession {
   params: BoardParams;
   /** The phone lane picked by a tab press or a swipe; null until then. */
   lane: LaneId | null;
+  singleLane: LaneId | null;
   collapsed: LaneId[];
   phoneTabsOffset?: number;
   phoneLaneOffsets: Partial<Record<LaneId, number>>;
@@ -241,6 +242,7 @@ function reviveSession(raw: unknown): HostSession {
   return {
     params: params && !isEmptyParams(params) ? decodeBoardParams(params) : EMPTY_PARAMS,
     lane: isLane(record.lane) ? record.lane : null,
+    singleLane: isLane(record.singleLane) ? record.singleLane : null,
     collapsed: Array.isArray(record.collapsed) ? record.collapsed.filter(isLane) : [],
     phoneLaneOffsets: {},
   };
@@ -257,7 +259,7 @@ function session(hostId: string): HostSession {
 
 function update(hostId: string, change: Partial<HostSession>): void {
   const entry = Object.assign(session(hostId), change);
-  carrySession(hostId, { params: encodeBoardParams(entry.params), lane: entry.lane, collapsed: entry.collapsed });
+  carrySession(hostId, { params: encodeBoardParams(entry.params), lane: entry.lane, singleLane: entry.singleLane, collapsed: entry.collapsed });
 }
 
 export function rememberBoardParams(hostId: string, params: BoardParams): void {
@@ -356,6 +358,14 @@ export function rememberCollapsed(hostId: string, lanes: LaneId[]): void {
 
 export function rememberedCollapsed(hostId: string): LaneId[] {
   return session(hostId).collapsed;
+}
+
+export function rememberSingleLane(hostId: string, singleLane: LaneId | null): void {
+  update(hostId, { singleLane });
+}
+
+export function rememberedSingleLane(hostId: string): LaneId | null {
+  return session(hostId).singleLane;
 }
 
 /** Tests only. */

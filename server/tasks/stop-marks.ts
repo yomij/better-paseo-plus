@@ -26,6 +26,13 @@ export function readMarksPath(): string {
   return join(pluginDataDir(), "tasks-reads.json");
 }
 
+// 待继续是用户安排的后续工作，不能因为最近已读记录太多或超过历史窗口而自动消失。
+export function createContinuationMarks() {
+  return createStopMarks(join(pluginDataDir(), "tasks-continuations.json"), Date.now, {
+    keyPattern: AGENT_ID_PATTERN, maxAge: Infinity, limit: Infinity, strictPersist: true,
+  });
+}
+
 const SUBAGENT_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\/\[/;
 
 export function createSubagentReads(path = join(pluginDataDir(), "tasks-subagent-reads.json"), now = Date.now) {

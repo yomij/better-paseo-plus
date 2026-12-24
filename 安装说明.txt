@@ -1,0 +1,26 @@
+Better Paseo Plus · 2026-12-24 同步版（基于 Better Paseo 1.10.1）
+
+安装前
+请在运行 Paseo 服务的电脑上操作，Paseo 版本需为 0.22.3 或更高。手机或平板连接这台电脑即可。已附运行依赖，不需要 npm install，也不用自己编译。
+
+首次安装
+1. 把整个 better-paseo-plus 文件夹解压到长期保留的位置。不要只复制其中的几个文件，也不要直接在压缩包内运行。
+2. 如果已经启用了原版 Better Paseo，建议先在 Paseo 的「设置 → 插件」里停用原版，不需要卸载。两个插件都会提供任务看板和聊天界面。
+3. 在包含本说明和 paseo-plugin.json 的文件夹中打开终端（Windows 用 PowerShell），执行：
+
+   paseo plugin install "$PWD"
+
+   如果 macOS 提示找不到 paseo，且应用在“应用程序”目录，改用：
+
+   /Applications/Paseo.app/Contents/Resources/bin/paseo plugin install "$PWD"
+
+4. 如有信任提示，核对来源后确认。在「设置 → 插件」确认 Better Paseo Plus 已启用，然后从侧边栏打开「任务」。在桌面看板里可以把本机已完成的对话拖到「待输入」留待跟进，拖动本身不会发送消息。
+
+更新和停用
+这是本地目录安装，运行时仍要读取该目录，安装后不要移动或删除它。收到新版 ZIP 后，先解压新版，把旧文件夹移走留作备份，将新版放到原路径，再执行：
+
+   paseo plugin reload better-paseo-plus
+
+不要使用设置页中面向开发仓库的升级或回滚命令。随附的 README 为上游原版文档，里面的市场安装命令不是 Plus 版。要切回原版，在「设置 → 插件」里停用 Plus，再启用原版即可。
+
+本包只提供插件代码、依赖和说明，不包含分享者的对话、账号或个人设置。上游许可见 LICENSE，三方许可见依赖目录和 licenses 文件夹。

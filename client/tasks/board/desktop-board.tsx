@@ -5,11 +5,13 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { TaskText as Text, HOST_FONT as F, HOST_LINE, laneTitle, TasksTypography, TasksTypographyScale, useTasksFontScale, taskControlHeight } from "../typography";
 import { StatusIcon, taskTokens, type CardCallbacks } from "../cards";
-import { LANE_ORDER, LANE_STATUS, hostKeyOf, isHistoryLane, openOnHost, searchMessageKey, taskKey, taskKeyOn, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../model";
+import { LANE_ORDER, LANE_STATUS, hostKeyOf, isHistoryLane, openOnHost, remoteCard, searchMessageKey, type LaneId, type LaneModel, type TaskCard, type TaskHost } from "../model";
 
 import { useReducedMotion } from "../../ui/use-reduced-motion";
 import { holdHostGestures } from "../../ui/hold-host-gestures";
 import { HAIRLINE, MOTION, PANEL_RADIUS, boardPalette } from "./board-style";
+import { bindCardMoves, canArchiveCard } from "./card-moves";
+import { SpinnerRing } from "../cards/status-icon";
 import { BoardEmptyState } from "./empty-state";
 import { LANE_EMPTY_ICON } from "./strings";
 import { LANE_SCROLLBAR_WIDTH, laneScrollProps, useLaneScrollbar } from "./lane-scrollbar";
@@ -26,6 +28,7 @@ import { SWITCH_MS } from "../../ui/switch-track";
 import { LANES, boardKeyReducer, clampFocus, boardLaneLayout, type BoardFocus, type LaneShape } from "./navigation";
 import { BoardNavigationHandlers, hostOwnsNavigation, isBoardMoveKey, useBoardNavigationReady } from "./navigation-shortcuts";
 import { menuChrome } from "../../ui/menu/menu-model";
+import { NewTaskDialog } from "./new-task";
 import { DetailsSidebar } from "./details-sidebar";
 import { selectedCard, selectionReady, useSelectionGone } from "./selected-card";
 import { SidebarFileBleed } from "../../details/file-preview";
@@ -39,7 +42,6 @@ import {
   SIDEBAR,
   TABLET_SIDEBAR,
   tabletSidebarWidth,
-  clampWidth,
   escapeStep,
   readSidebarPreference,
   selectionReducer,
@@ -53,7 +55,7 @@ import {
 } from "./sidebar-model";
 import { BoardSheet, type BoardSheetHandle } from "./board-sheet";
 import { useSidebarLane } from "./sidebar-lane";
-import { activeFilterCount, rememberCollapsed, rememberedCollapsed } from "./params";
+import { activeFilterCount, rememberCollapsed, rememberedCollapsed, rememberSingleLane, rememberedSingleLane } from "./params";
 import { FilterSheetBody } from "./filter-sheet";
 import { sortsLoadedOnly } from "./sort";
 import { findCard, type BoardController, type BoardLayoutHandlers } from "./use-board";
@@ -173,12 +175,21 @@ export function DesktopBoard(props: {
   useLaneScrollbar(theme);
   useResizeLine(theme.colors.foreground);
 
-  const [collapsedState, setCollapsedState] = useState<LaneId[]>(() => rememberedCollapsed(hostId));
+  const [manualCollapsed, setManualCollapsed] = useState<LaneId[]>(() => rememberedCollapsed(hostId));
+  const [singleLane, setSingleLane] = useState<LaneId | null>(() => Platform.OS === "web" ? rememberedSingleLane(hostId) : null);
+  const single = singleLane !== null;
+  // 关闭归档列时退回已完成，避免只剩折叠条。
+  if (singleLane && !laneOrder.includes(singleLane)) setSingleLane("done");
+  useEffect(() => {
+    if (Platform.OS === "web") rememberSingleLane(hostId, singleLane);
+  }, [hostId, singleLane]);
+  // 单列模式只派生展示状态，不改写多列看板手动折叠的记录。
+  const collapsedState = useMemo(() => singleLane ? LANE_ORDER.filter((id) => id !== singleLane) : manualCollapsed, [singleLane, manualCollapsed]);
   // A folded archived lane stays remembered while the lane is off, but takes no room.
   const collapsed = useMemo(() => collapsedState.filter((id) => laneOrder.includes(id)), [collapsedState, laneOrder]);
   const setCollapsed = useCallback(
     (update: (lanes: LaneId[]) => LaneId[]) =>
-      setCollapsedState((current) => {
+      setManualCollapsed((current) => {
         const next = update(current);
         rememberCollapsed(hostId, next);
         return next;
@@ -203,8 +214,8 @@ export function DesktopBoard(props: {
   }, [emptyKey, setCollapsed]);
   // Stable while nothing in it changes, so the memoized bars skip the board's own renders.
   const emptyLanesSwitch = useMemo<EmptyLanes>(
-    () => ({ collapsed: emptyLanesCollapsed, disabled: emptyKey === "", onToggle: toggleEmptyLanes }),
-    [emptyLanesCollapsed, emptyKey, toggleEmptyLanes],
+    () => ({ collapsed: emptyLanesCollapsed, disabled: single || emptyKey === "", onToggle: toggleEmptyLanes }),
+    [emptyLanesCollapsed, emptyKey, single, toggleEmptyLanes],
   );
   const focus = clampFocus(focusState, shapes);
   const [menu, setMenu] = useState<FilterMenu | null>(null);
@@ -225,10 +236,13 @@ export function DesktopBoard(props: {
   const toggleLane = useMemo(() => {
     const out = {} as Record<LaneId, () => void>;
     LANE_ORDER.forEach((id) => {
-      out[id] = () => setCollapsed((current) => (current.includes(id) ? current.filter((lane) => lane !== id) : [...current, id]));
+      out[id] = () => {
+        if (single) setSingleLane(id);
+        else setCollapsed((current) => (current.includes(id) ? current.filter((lane) => lane !== id) : [...current, id]));
+      };
     });
     return out;
-  }, [setCollapsed]);
+  }, [setCollapsed, single]);
   const searchRef = useRef<NativeTextInput>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const rowRef = useRef<ScrollView | null>(null);
@@ -251,10 +265,25 @@ export function DesktopBoard(props: {
   }, []);
   // The inline sidebar's width while its edge is dragged; the release keeps it as the preference.
   const [dragWidth, setDragWidth] = useState<number | null>(null);
+  // 手风琴默认把余量交给聊天区，手动拖动只覆盖本次单列布局，不改多列的侧栏偏好。
+  const [singlePanelWidth, setSinglePanelWidth] = useState<number | null>(null);
+  // 重新选择列宽时以新档位为准，避免旧分隔线位置把宽列卡在原宽度。
+  useLayoutEffect(() => setSinglePanelWidth(null), [single, board.laneWidth]);
+  const resizeSidebar = (width: number | null) => {
+    if (single) setSinglePanelWidth(width);
+    else setPreference((current) => ({ ...current, width: width ?? SIDEBAR.width }));
+  };
   const [floatingDragWidth, setFloatingDragWidth] = useState<number | null>(null);
   // Why a floating panel is up for the moment: a card's click or tap (it goes with its card) or the switch.
   const [shown, setShown] = useState<"card" | "switch" | null>(null);
   const [selection, dispatch] = useReducer(selectionReducer, NO_SELECTION);
+  const [creating, setCreating] = useState(false);
+  const openCreateDialog = useCallback(() => {
+    setMenu(null);
+    setCreating(true);
+  }, []);
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  const [maximized, setMaximized] = useState(false);
   const [boardWidth, setBoardWidth] = useState(0);
   const searchExpanded = searchOpen && boardWidth < 960 * Math.max(1, scale);
   const [boardHeight, setBoardHeight] = useState(0);
@@ -269,6 +298,8 @@ export function DesktopBoard(props: {
   const inline = open && !floating;
   // Too narrow to float beside the lanes: the details rise from the bottom instead, and the lanes make room under them.
   const inSheet = floating && mode === "sheet";
+  const canExpand = !touch && open && !inSheet && selection.id !== null;
+  if (!canExpand && maximized) setMaximized(false);
   const [boardInsets, boardInsetProbe] = useSafeInsets("view");
   const boardArea = useRef<View>(null);
   const [boardTop, setBoardTop] = useState(0);
@@ -292,19 +323,29 @@ export function DesktopBoard(props: {
   // The lanes read it from here: a new room once the sheet is in, out or at another height drew every lane again (50-95 ms on an Android foldable).
   const [laneRoom] = useState(createLaneRoom);
   useLayoutEffect(() => laneRoom.set(sheetRoom), [laneRoom, sheetRoom]);
-  const panelWidth = tabletFloating
+  const singleLayout = single ? boardLaneLayout(boardWidth, laneOrder, manualCollapsed, board.laneWidth, boardWidth, "single") : null;
+  const preferredPanelWidth = singleLayout
+    ? singlePanelWidth ?? Math.floor(boardWidth - singleLayout.contentWidth - SIDEBAR.gap)
+    : preference.width;
+  // 单列下浮层也要为折叠条和当前卡片留出操作空间，沿用分栏的拖动上限。
+  const panelSizing = !single && (narrow || floating) ? "floating" : "inline";
+  const panelWidth = maximized ? boardWidth - SIDEBAR.gap : tabletFloating
     ? tabletSidebarWidth(boardWidth, floatingDragWidth ?? preference.floatingWidth)
-    : sidebarWidth(boardWidth, dragWidth ?? preference.width, narrow || floating ? "floating" : "inline", sidebarMin);
+    : sidebarWidth(boardWidth, dragWidth ?? preferredPanelWidth, panelSizing, sidebarMin);
   const lanesWidth = Math.max(0, boardWidth - (inline ? panelWidth + SIDEBAR.gap : 0));
-  const laneSizing = touch ? "stable" : "fit";
-  const laneWidth = boardLaneLayout(boardWidth, laneOrder, collapsed, board.laneWidth, lanesWidth, laneSizing).laneWidth;
-  // What the user sized the lanes with: a change to it eases the lanes to their new widths.
-  const sizing = `${collapsedState.filter((id) => id !== "archived").join()}|${board.laneWidth}`;
-  const archivedSwitch = useArchivedSwitch(laneOrder, lanes.archived, laneWidth, board.visible);
-  // An outgoing lane still occupies its slot until the complete panel has slid out.
-  const layout = boardLaneLayout(boardWidth, archivedSwitch.drawn, collapsedState, board.laneWidth, lanesWidth, laneSizing);
-  // A floating panel covers the lanes' right side: the row scrolls far enough for the last lane to come out from under it.
+  const laneSizing = single ? "single" : touch ? "stable" : "fit";
   const coverRoom = floating && !inSheet ? panelWidth + (tabletFloating ? 0 : SIDEBAR.gap) : 0;
+  const viewWidth = lanesWidth - coverRoom;
+  const laneViewport = single ? viewWidth : lanesWidth;
+  const currentLayout = boardLaneLayout(boardWidth, laneOrder, manualCollapsed, board.laneWidth, laneViewport, laneSizing);
+  // What the user sized the lanes with: a change to it eases the lanes to their new widths.
+  const sizing = `${collapsedState.filter((id) => id !== "archived").join()}|${board.laneWidth}|${single}`;
+  const archivedSwitch = useArchivedSwitch(laneOrder, lanes.archived, currentLayout.laneWidth, board.visible);
+  // 多列等归档列离场后再释放滚动空间；单列已把这段宽度让给聊天区，不再挤压卡片。
+  const layout = archivedSwitch.phase === "leave" && !single
+    ? boardLaneLayout(boardWidth, archivedSwitch.drawn, manualCollapsed, board.laneWidth, laneViewport, laneSizing)
+    : currentLayout;
+  const rowScroll = layout.scroll || (!single && coverRoom > 0);
 
   const toggleSidebar = useCallback(() => {
     if (shown) setShown(null);
@@ -353,6 +394,11 @@ export function DesktopBoard(props: {
   // focused row is another host's task under the same id, before it commits.
   const onScreen = useRef(rendered);
   useInsertionEffect(() => { onScreen.current = rendered; });
+  useEffect(() => {
+    const root = rootRef.current as unknown as HTMLElement | null;
+    if (Platform.OS !== "web" || !root?.ownerDocument) return;
+    return bindCardMoves(root, () => onScreen.current.live, colors.accent);
+  }, [rootRef, colors.accent]);
   const sheetMode = mode === "sheet";
   const sheetModeRef = useRef(sheetMode);
   sheetModeRef.current = sheetMode;
@@ -360,18 +406,28 @@ export function DesktopBoard(props: {
   const optionsShown = !(touch || sheetMode) || filtersOpen;
   const options = useMemo(() => (optionsShown ? buildFilterOptions(live.tasks, live.params, live.hosts.options) : null), [optionsShown, live.tasks, live.params, live.hosts.options]);
   const rowScrollX = useRef(0);
+  // 丢弃多列的滚动偏移；极窄窗口切换列时，让展开的卡片优先进入可视区。
+  useLayoutEffect(() => {
+    if (!singleLane) return;
+    const left = laneOrder.indexOf(singleLane) * (LANES.collapsed + LANES.gap);
+    const x = Math.max(0, Math.min(left, layout.contentWidth - viewWidth));
+    if (rowScrollX.current === x) return;
+    rowScrollX.current = x;
+    rowRef.current?.scrollTo({ x, animated: false });
+  }, [singleLane, laneOrder, layout.contentWidth, viewWidth]);
   // The lanes the row shows now: one out of view waits to draw its cards (`DesktopLane`'s `inView`).
-  const viewWidth = lanesWidth - coverRoom;
   const lanesInViewRef = useRef({ order: laneOrder, collapsed, laneWidth: layout.laneWidth, viewWidth });
   lanesInViewRef.current = { order: laneOrder, collapsed, laneWidth: layout.laneWidth, viewWidth };
   const [scrolledInView, setInView] = useState("");
-  const inView = boardWidth > 0 ? lanesInView(laneOrder, collapsed, layout.laneWidth, rowScrollX.current, viewWidth) : scrolledInView;
+  const inView = boardWidth > 0 ? lanesInView(laneOrder, collapsed, layout.laneWidth, rowScroll ? rowScrollX.current : 0, viewWidth) : scrolledInView;
 
   // What the inline sidebar's width changes in the lanes: whether the row
   // scrolls and which lanes it shows. Lane widths follow the board's width,
   // not the sidebar's (`boardLaneLayout`).
   const dragViewRef = useRef<(width: number) => string>(() => "");
   dragViewRef.current = (width: number) => {
+    // 单列宽度随分隔线实时变化，即使可见泳道没变也要更新卡片布局。
+    if (single) return String(width);
     if (floating) return lanesInView(laneOrder, collapsed, layout.laneWidth, rowScrollX.current, lanesWidth - sidebarWidth(boardWidth, width, "floating", sidebarMin) - SIDEBAR.gap);
     const viewport = Math.max(0, boardWidth - sidebarWidth(boardWidth, width, "inline", sidebarMin) - SIDEBAR.gap);
     const lanes = boardLaneLayout(boardWidth, archivedSwitch.drawn, collapsedState, board.laneWidth, viewport, laneSizing);
@@ -440,13 +496,14 @@ export function DesktopBoard(props: {
     (lane: LaneId) => {
       const now = latest.current;
       const folded = now.collapsed.includes(lane);
-      if (folded) setCollapsed((current) => current.filter((id) => id !== lane));
-      const laneWidth = folded ? boardLaneLayout(now.boardWidth, now.board.laneOrder, now.collapsed.filter((id) => id !== lane), now.board.laneWidth, now.lanesWidth, laneSizing).laneWidth : now.laneWidth;
+      if (single) setSingleLane(lane);
+      else if (folded) setCollapsed((current) => current.filter((id) => id !== lane));
+      const laneWidth = folded && !single ? boardLaneLayout(now.boardWidth, now.board.laneOrder, now.collapsed.filter((id) => id !== lane), now.board.laneWidth, now.lanesWidth, laneSizing).laneWidth : now.laneWidth;
       const cover = now.inSheet ? LANES.edge : now.floating ? now.floatWidth + (touch ? SIDEBAR.gap : 2 * SIDEBAR.gap) : now.boardWidth - now.lanesWidth;
-      const scrolled = uncover(lane, cover, laneWidth);
+      const scrolled = !single && uncover(lane, cover, laneWidth);
       setFlash((was) => ({ lane, key: (was?.key ?? 0) + 1, delay: scrolled ? LANE_FLASH.afterScrollMs : 0 }));
     },
-    [setCollapsed, uncover, laneSizing],
+    [setCollapsed, single, uncover, laneSizing],
   );
 
   useSidebarLane(hostId, board.visible && boardWidth > 0, laneOrder, showLane, () => {
@@ -472,7 +529,8 @@ export function DesktopBoard(props: {
         return;
       }
       const wasCollapsed = latest.current.collapsed.includes(location.lane);
-      if (wasCollapsed) setCollapsed((lanesNow) => lanesNow.filter((id) => id !== location.lane));
+      if (single) setSingleLane(location.lane);
+      else if (wasCollapsed) setCollapsed((lanesNow) => lanesNow.filter((id) => id !== location.lane));
       // Scrolled to where the task is by then, on its host and subagent scope: another task may have taken its id meanwhile.
       setTimeout(() => {
         const now = findCard(latest.current.board.lanes, agentId, host, subagentParentId);
@@ -480,7 +538,7 @@ export function DesktopBoard(props: {
       }, wasCollapsed ? 50 : 0);
       current.highlight(agentId, host, subagentParentId);
     },
-    [setCollapsed, scrollTo],
+    [single, setCollapsed, scrollTo],
   );
 
   props.handlers.current = {
@@ -495,23 +553,31 @@ export function DesktopBoard(props: {
   // Selecting a card brings a put-away sidebar up for the moment.
   const showCard = useCallback(
     (card: TaskCard, preview = false, parent?: string) => {
+      setCreatedId(null);
       if (!preview) setFocus(null);
       const subParent = card.subagent ? card.parent?.id ?? "" : null;
       dispatch({ type: "click", id: card.id, host: hostKeyOf(card), parent, subagentParentId: subParent });
       const now = latest.current;
       if (!now.open) setShown("card");
+      if (single) setSingleLane(card.lane);
       if (!now.narrow && now.preferred) return;
       if (sheetModeRef.current) {
         // The sheet covers the lanes' lower part: the card's list brings it to the top, above the sheet.
         const location = findCard(now.board.lanes, card.id, hostKeyOf(card), subParent);
         if (location) setTimeout(() => scrollTo(location.lane, location.index, 0.05), 80);
         uncover(card.lane, LANES.edge);
-      } else {
+      } else if (!single) {
         uncover(card.lane, now.floatWidth + (touch ? SIDEBAR.gap : 2 * SIDEBAR.gap));
       }
     },
-    [touch, uncover, scrollTo],
+    [touch, uncover, scrollTo, single],
   );
+  // 创建响应和看板订阅没有固定先后顺序。等卡片进入数据源再选中，避免被当成已删除任务。
+  const created = createdId ? board.cardOn(createdId, null) : undefined;
+  useEffect(() => {
+    if (!created) return;
+    showCard(created);
+  }, [created, showCard]);
   const callbacks = useMemo<CardCallbacks>(() => ({ ...board.callbacks, onSelect: showCard }), [board.callbacks, showCard]);
 
   // A click or tap on the lanes that no card, button or list takes: the lanes'
@@ -564,6 +630,18 @@ export function DesktopBoard(props: {
 
   const navigate = useCallback((key: string, target: NonNullable<ReturnType<typeof keyTarget>>) => {
     const { root, now, keyFocus } = target;
+    // 普通导航会跳过折叠列；单列模式下左右键只换泳道，不替换右边正在阅读的对话。
+    if (singleLane && ["h", "l", "ArrowLeft", "ArrowRight"].includes(key)) {
+      const order = now.board.laneOrder;
+      const step = key === "h" || key === "ArrowLeft" ? -1 : 1;
+      const next = order[order.indexOf(singleLane) + step];
+      if (next) {
+        focusTaskBoard(root);
+        setSingleLane(next);
+        setFocus(now.board.lanes[next].cards.length ? { lane: next, index: 0 } : null);
+      }
+      return true;
+    }
     const origin = keyFocus ?? (now.selection.id ? findCard(now.board.lanes, now.selection.id, now.selection.host ?? null, now.selection.subagentParentId ?? null) : null);
     const result = boardKeyReducer(origin, key, now.shapes);
     if (!result.handled) return false;
@@ -587,7 +665,7 @@ export function DesktopBoard(props: {
       }
     }
     return true;
-  }, [scale]);
+  }, [scale, singleLane]);
 
   // Keys on web: navigation, preview, search and the toolbar's switches. Only
   // while the board is on screen and focus is not somewhere else in the app.
@@ -758,7 +836,30 @@ export function DesktopBoard(props: {
   const wantedLanes = `${inView}${focus ? `|${focus.lane}|` : ""}${flash?.lane ? `|${flash.lane}|` : ""}${highlightedLane ? `|${highlightedLane}|` : ""}`;
   const shownLanes = useOffscreenLanes(lanes, wantedLanes, { on: OFFSCREEN_LAG, churnLimit: LANE_CHURN_LIMIT ?? 0 });
   // The live lookup can advance before the deferred lanes on screen do.
-  const selectedLane = selection.id === null ? null : findCard(shownLanes, selection.id, selection.host ?? null, selection.subagentParentId ?? null)?.lane;
+  const selectedLocation = selection.id === null ? null : findCard(shownLanes, selection.id, selection.host ?? null, selection.subagentParentId ?? null);
+  const selectedLane = selectedLocation?.lane;
+  const selectedKey = selectedLocation ? searchMessageKey(shownLanes[selectedLocation.lane].cards[selectedLocation.index]!) : null;
+  // 记住上次跟随的对话和分组，而不是当前展开的列。手动切列后，只有换对话或对话移列才跟随。
+  const followed = useRef<{ key: string; lane: LaneId } | null>(null);
+  useLayoutEffect(() => {
+    if (!single || selection.id === null) {
+      followed.current = null;
+      return;
+    }
+    if (!open || !board.visible || selectedKey === null || !selectedLane || !laneOrder.includes(selectedLane)) return;
+    if (followed.current?.key === selectedKey && followed.current.lane === selectedLane) return;
+    followed.current = { key: selectedKey, lane: selectedLane };
+    setSingleLane(selectedLane);
+  }, [single, open, board.visible, selection.id, selectedKey, selectedLane, laneOrder]);
+  const singleLaneSwitch = useMemo(() => ({
+    active: single,
+    onToggle() {
+      setMenu(null);
+      const firstOpen = shapes.find((lane) => !lane.collapsed && lane.count > 0);
+      const target = selectedLane ?? focusLane ?? firstOpen?.id ?? shapes.find((lane) => lane.count > 0)?.id ?? "needs_input";
+      setSingleLane(single ? null : target);
+    },
+  }), [single, selectedLane, focusLane, shapes]);
   // Filters, sort and search are the user's: lanes that change with them take their new order at once.
   const motion = useLaneMotion(shownLanes, { enabled: board.visible && tasks.ready && !reduced, scope: board.scope, flights: true, churnLimit: LANE_CHURN_LIMIT });
   useTrackNewCards(board.hostId, shownLanes, tasks.ready);
@@ -798,9 +899,9 @@ export function DesktopBoard(props: {
       onLane={showLane}
       onReveal={reveal}
       touch={touch}
-      stats={!(inSheet && selection.id !== null)}
+      stats={selection.id === null || (touch && !inSheet)}
       scrollAll={inSheet}
-      tabs={!inSheet || touch}
+      tabs
       sheetToggle={inSheet ? sheetToggle : undefined}
       onSheetClose={inSheet ? closeSheet : undefined}
     />
@@ -830,6 +931,11 @@ export function DesktopBoard(props: {
         if (!target || target.root?.querySelector?.('[data-testid="desktop-more-menu"]')) return false;
         return navigate(key, target);
       }} /> : null}
+      {creating ? <NewTaskDialog board={live} theme={theme} selected={selection.host ? undefined : selectedCard(live, selection)}
+        onClose={() => setCreating(false)} onCreated={(id) => {
+          setCreating(false);
+          setCreatedId(id);
+        }} /> : null}
       {touch ? <TabletToolbar
         board={live}
         theme={theme}
@@ -841,12 +947,14 @@ export function DesktopBoard(props: {
         sidebar={sidebarToggle}
         emptyLanes={emptyLanesSwitch}
       /> : <DesktopToolbar
+        onCreate={openCreateDialog}
+        expand={canExpand ? { maximized, toggle: () => setMaximized(!maximized) } : undefined}
         board={live}
         theme={theme}
         searchRef={searchRef}
         keyHints={boardWidth === 0 || boardWidth >= KEY_HINTS_MIN_WIDTH * Math.max(1, scale)}
         width={boardWidth}
-        laneWidth={layout.laneWidth}
+        laneWidth={single ? LANES.min : layout.laneWidth}
         searchOpen={searchOpen}
         onSearchOpenChange={setSearchOpen}
         filterOptions={options ?? undefined}
@@ -854,6 +962,7 @@ export function DesktopBoard(props: {
         setMenu={setMenu}
         sidebar={sidebarToggle}
         emptyLanes={emptyLanesSwitch}
+        singleLane={singleLaneSwitch}
         filters={sheetFilters}
       />}
       {touch || sheetMode || !options ? null : (
@@ -864,6 +973,7 @@ export function DesktopBoard(props: {
           menu={menu}
           setMenu={setMenu}
           emptyLanes={emptyLanesSwitch}
+          singleLane={singleLaneSwitch}
           onMore={openFilterPanel}
         />
       )}
@@ -905,8 +1015,8 @@ export function DesktopBoard(props: {
                   if (next !== inView) setInView(next);
                 }}
                 scrollEventThrottle={32}
-                scrollEnabled={layout.scroll || coverRoom > 0}
-                showsHorizontalScrollIndicator={layout.scroll || coverRoom > 0}
+                scrollEnabled={rowScroll}
+                showsHorizontalScrollIndicator={rowScroll}
                 style={{ flex: 1 }}
                 contentContainerStyle={{ width: layout.contentWidth + coverRoom, gap: touch ? 0 : LANES.gap, paddingLeft: LANES.edge, paddingRight: LANES.edge + coverRoom, paddingTop: 4, paddingBottom: 12 + hostBottomInset }}
               >
@@ -919,15 +1029,17 @@ export function DesktopBoard(props: {
                       lane={id === "archived" && archivedSwitch.phase === "leave" ? archivedSwitch.last : shownLanes[id]}
                       width={id === "archived" && archivedSwitch.phase === "leave" ? archivedSwitch.width : layout.laneWidth}
                       collapsed={collapsedState.includes(id)}
+                      single={single}
                       sizing={`${sizing}|${collapsedState.includes(id)}`}
                       enter={id === "archived" && archivedSwitch.phase === "enter"}
                       leaving={id === "archived" && archivedSwitch.phase === "leave"}
+                      onCreate={!touch && id === "needs_input" ? openCreateDialog : undefined}
                       onToggle={toggleLane[id]}
                       board={board}
                       callbacks={callbacks}
                       theme={theme}
                       focusIndex={focus?.lane === id ? focus.index : null}
-                      currentId={open && selectedLane === id && selection.id !== null ? (selection.subagentParentId != null ? `${taskKeyOn(selection.id, selection.host ?? null)}\u0000sub\u0000${selection.subagentParentId}` : taskKeyOn(selection.id, selection.host ?? null)) : null}
+                      currentId={open && selectedLane === id ? selectedKey : null}
                       listRef={publishList[id]}
                       breathing={breathing}
                       room={laneRoom}
@@ -944,12 +1056,12 @@ export function DesktopBoard(props: {
           {unfilteredEmpty ? <BoardEmpty board={board} theme={theme} /> : null}
         </View>
         {mode === "inline" && !floating ? (
-          <SidebarColumn open={inline} width={panelWidth} bottomInset={hostBottomInset} theme={theme} label={strings.sidebar.resize} fit={fitInline} onDrag={dragSidebar} onResize={(width) => setPreference((current) => ({ ...current, width }))}>
+          <SidebarColumn open={inline} width={panelWidth} maximized={maximized} bottomInset={hostBottomInset} theme={theme} label={strings.sidebar.resize} fit={fitInline} onDrag={dragSidebar} onResize={resizeSidebar}>
             {sidebar}
           </SidebarColumn>
         ) : null}
         {mode === "sheet" ? null : !touch ? (
-          <SidebarColumn open={floating} floating width={panelWidth} theme={theme} label={strings.sidebar.resize} fit={fitFloating} onDrag={dragSidebar} onResize={(width) => setPreference((current) => ({ ...current, width }))}>
+          <SidebarColumn open={floating} floating width={panelWidth} maximized={maximized} theme={theme} label={strings.sidebar.resize} fit={single ? fitInline : fitFloating} onDrag={dragSidebar} onResize={resizeSidebar}>
             {sidebar}
           </SidebarColumn>
         ) : floating ? (
@@ -1149,6 +1261,7 @@ function LaneGap(props: { onPress(): void }) {
  * nodes (a test renderer) the board draws every frame.
  */
 function SidebarColumn(props: {
+  maximized?: boolean;
   open: boolean;
   floating?: boolean;
   width: number;
@@ -1157,7 +1270,7 @@ function SidebarColumn(props: {
   label: string;
   fit(width: number): number;
   onDrag(width: number | null, drawn: boolean): void;
-  onResize(width: number): void;
+  onResize(width: number | null): void;
   children: React.ReactNode;
 }) {
   const reduced = useReducedMotion();
@@ -1238,7 +1351,7 @@ function SidebarColumn(props: {
     const at = Date.now();
     if (at - lastDown.current < 350) {
       lastDown.current = 0;
-      live.current.onResize(SIDEBAR.width);
+      live.current.onResize(null);
       return;
     }
     lastDown.current = at;
@@ -1247,9 +1360,8 @@ function SidebarColumn(props: {
     const slot = slotRef.current as unknown as HTMLElement | null;
     const panel = panelRef.current as unknown as HTMLElement | null;
     const paint = slot?.style && panel?.style ? (to: number) => {
-      const fitted = live.current.fit(to);
-      slot.style.width = `${fitted + SIDEBAR.gap}px`;
-      panel.style.width = `${fitted + SIDEBAR.gap}px`;
+      slot.style.width = `${to + SIDEBAR.gap}px`;
+      panel.style.width = `${to + SIDEBAR.gap}px`;
     } : null;
     let width = width0;
     const [handle] = dom();
@@ -1261,7 +1373,7 @@ function SidebarColumn(props: {
     let frame = 0;
     let pointerY = event.nativeEvent.clientY;
     const move = (moved: PointerEvent) => {
-      width = clampWidth(width0 + (x0 - moved.pageX));
+      width = live.current.fit(width0 + (x0 - moved.pageX));
       if (moved.pageX !== x0) setResizing(handle, true);
       pointerY = moved.clientY;
       if (!frame) {
@@ -1304,7 +1416,7 @@ function SidebarColumn(props: {
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel={props.label}
-      accessibilityValue={{ min: props.fit(0), max: props.fit(SIDEBAR.max), now: props.width }}
+      accessibilityValue={{ min: props.fit(0), max: props.fit(SIDEBAR.legacyMax), now: props.width }}
       accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
       onAccessibilityAction={(event) => {
         const action = event.nativeEvent.actionName;
@@ -1349,7 +1461,7 @@ function SidebarColumn(props: {
     >
       {Platform.OS !== "web" ? <TabletSidebarEdge border={dragging ? props.theme.colors.accent : props.theme.colors.border} surface={props.theme.colors.surface0}
         isDark={taskTokens(props.theme).isDark} shadow testID="tasks-sidebar" /> : null}
-      {handle}
+      {!props.maximized && handle}
       {/* A file the details open covers the column edge to edge; the handle stays above it. */}
       <SidebarFileBleed insets={pad}>{props.children}</SidebarFileBleed>
     </Animated.View>
@@ -1646,12 +1758,14 @@ interface DesktopLaneProps {
   lane: LaneModel;
   width: number;
   collapsed: boolean;
+  single: boolean;
   /** Changes when the user collapses, expands or resizes lanes: the lane eases to its new width. */
   sizing: string;
   /** The archived lane just switched on: its complete panel slides in. */
   enter?: boolean;
   /** The archived lane just switched off: it slides out, its content as it was, and takes no touch. */
   leaving?: boolean;
+  onCreate?(): void;
   onToggle(): void;
   board: BoardController;
   callbacks: CardCallbacks;
@@ -1873,6 +1987,7 @@ function DesktopLaneView(props: DesktopLaneProps) {
   );
 
   if (props.collapsed) {
+    const preview = props.single ? lane.cards.slice(0, 3).map(({ title }) => title.length > 60 ? `${title.slice(0, 60)}…` : title).join("\n") : undefined;
     return clip(
       <HoverPressable hoverTheme={theme}
         ref={pillRef}
@@ -1883,6 +1998,7 @@ function DesktopLaneView(props: DesktopLaneProps) {
         onPress={collapseTap.tap(props.onToggle)}
         style={(hovered, pressed) => ({
           width: LANES.collapsed,
+          flex: props.single ? 1 : undefined,
           alignItems: "center",
           gap: 10,
           paddingVertical: 11,
@@ -1891,9 +2007,11 @@ function DesktopLaneView(props: DesktopLaneProps) {
           boxShadow: surfaceLift(hovered, false).shadow ? taskTokens(theme).card.buttonShadowHover : undefined,
         })}
       >
-        <StatusIcon kind={LANE_STATUS[lane.id]} size={14} theme={theme} animated={board.visible} />
-        <VerticalLabel text={name} color={colors.foreground} language={board.language} />
-        {ready ? <RollingCount value={count} scope={board.scope} align="center" style={countStyle} /> : <Text style={countStyle}>{""}</Text>}
+        <View {...tipProps(preview)} style={{ alignItems: "center", gap: 10, width: LANES.collapsed }}>
+          <StatusIcon kind={LANE_STATUS[lane.id]} size={14} theme={theme} animated={board.visible} />
+          <VerticalLabel text={name} color={colors.foreground} language={board.language} />
+          {ready ? <RollingCount value={count} scope={board.scope} align="center" style={countStyle} /> : <Text style={countStyle}>{""}</Text>}
+        </View>
         <NewCardsDot on={unseen.length > 0 && arrivalIds.length === 0} hue={laneHue(theme, lane.id)} testID={`lane-new-dot-${lane.id}`} />
         <CollapsedArrivalMarker ids={arrivalIds} theme={theme} lane={lane.id} />
       </HoverPressable>,
@@ -1901,6 +2019,11 @@ function DesktopLaneView(props: DesktopLaneProps) {
   }
 
   const loadingFirst = !ready || !drawn || (lane.initialLoading && count === 0);
+  const archiveTargets = lane.id === "done" && ready ? lane.cards.filter(card => canArchiveCard(card)
+    && !board.archive.pending(card.id, card.host) && (remoteCard(card) || !board.unread.pending(card.id))) : [];
+  const archiveLabel = board.language === "zh" ? "一键归档" : "Archive all";
+  const archiveHint = board.language === "zh" ? `归档当前列表中的 ${archiveTargets.length} 个已完成对话` : `Archive ${archiveTargets.length} completed chats in this list`;
+
   return clip(
     <View style={{ width: props.width, minHeight: 0, borderRadius: PANEL_RADIUS, overflow: "hidden" }}>
       <Pressable
@@ -1922,7 +2045,32 @@ function DesktopLaneView(props: DesktopLaneProps) {
         {isHistoryLane(lane.id) ? (
           <Text style={{ fontSize: F.sm, color: colors.foregroundMuted }}>{strings.windows[board.params.doneWindow ?? board.defaults.doneWindow]}</Text>
         ) : null}
-        <HoverPressable hoverTheme={theme}
+        {lane.id === "done" && (archiveTargets.length > 0 || board.archive.busy) ? (
+          <HoverPressable hoverTheme={theme} testID="lane-archive-done" accessibilityRole="button"
+            accessibilityLabel={archiveLabel} accessibilityState={{ busy: board.archive.busy }} disabled={board.archive.busy}
+            {...tipProps(board.archive.busy ? (board.language === "zh" ? "正在归档…" : "Archiving…") : archiveHint)}
+            onPress={() => { void board.archive.archiveDone(archiveTargets); }}
+            style={() => ({ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26, paddingHorizontal: 5, borderRadius: 6 })}>
+            {board.archive.busy ? <SpinnerRing size={14} color={colors.foregroundMuted} /> : <Icon name="Archive" size={14} color={taskTokens(theme).accentText} />}
+            {props.width >= (board.language === "zh" ? 260 : 310) * Math.max(1, scale) ? (
+              <Text style={{ fontSize: F.sm, color: taskTokens(theme).accentText, fontWeight: "500" }}>{archiveLabel}</Text>
+            ) : null}
+          </HoverPressable>
+        ) : null}
+        {props.onCreate ? (
+          <HoverPressable hoverTheme={theme} testID="lane-new-conversation" accessibilityRole="button"
+            accessibilityLabel={strings.newConversation} {...tipProps(strings.newConversation)} onPress={props.onCreate}
+            style={(hovered, pressed) => ({
+              flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 5, minHeight: 26, borderRadius: 6,
+              backgroundColor: hovered || pressed ? colors.surface2 : "transparent",
+            })}>
+            <Icon name="Plus" size={15} color={taskTokens(theme).accentText} />
+            {props.width >= (board.language === "zh" ? 260 : 340) * Math.max(1, scale) ? (
+              <Text style={{ color: taskTokens(theme).accentText, fontSize: F.sm, fontWeight: "500" }}>{strings.newConversation}</Text>
+            ) : null}
+          </HoverPressable>
+        ) : null}
+        {props.single ? null : <HoverPressable hoverTheme={theme}
           accessibilityRole="button"
           accessibilityLabel={strings.collapse}
           {...tipProps(strings.collapseTip)}
@@ -1939,7 +2087,7 @@ function DesktopLaneView(props: DesktopLaneProps) {
           })}
         >
           <Icon name="FoldHorizontal" size={14} color={colors.foregroundMuted} />
-        </HoverPressable>
+        </HoverPressable>}
       </Pressable>
       {loadingFirst ? (
         <View style={{ ...SKELETON_PAD, paddingBottom: 8, gap: 12 }}>

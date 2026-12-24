@@ -10,7 +10,7 @@ import { agentUpdatesRpc } from "./shared/agent-updates";
 import { createAgentUpdateCheck } from "./server/agent-updates";
 import { providerFamilyRpc } from "./shared/provider-family-rpc";
 import { providerIsCodex } from "./server/provider-family";
-import { openTerminalRpc, updateCommand } from "./shared/open-terminal";
+import { openTerminalRpc, plusCommand, updateCommand } from "./shared/open-terminal";
 import { createUpdateCheck, startAutomaticUpdateCheck } from "./server/update-check";
 import { pluginDataDir } from "./server/plugin-data";
 import { openSystemTerminal } from "./server/open-terminal";
@@ -287,7 +287,13 @@ export default function contribute(hostContext: PluginServerContext) {
     const settings = await preferences.read();
     return checkAgents(action, paseo, settings.status === "ready" && settings.values.autoUpdateCheck);
   });
-  server.handle(openTerminalRpc, () => openSystemTerminal(updateCommand()));
+  server.handle(openTerminalRpc, ({ source, latest }) => {
+    const checked = checkUpdate("status");
+    if (checked.state !== "done" || checked.source !== source || checked.latest !== latest) return { status: "failed" as const };
+    if (source !== "plus") return openSystemTerminal(updateCommand());
+    if (!checked.directory) return { status: "failed" as const };
+    return openSystemTerminal(plusCommand(checked.directory, latest));
+  });
   // The Tasks board's settings and its stop RPCs.
   const stopTasksServer = registerTasksServer(server);
   // Timeline translation RPCs and settings.

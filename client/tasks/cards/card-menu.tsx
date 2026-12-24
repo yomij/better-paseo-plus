@@ -1,7 +1,10 @@
 import { pluginRoot } from "../../components/focus-ring";
 import { SHEET_SURFACE_INSET, SHEET_SURFACE_PADDING } from "../../ui/tokens/sheet";
 import React, { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Alert, Platform, Pressable, StyleSheet, View } from "react-native";
+import { useRpc } from "@getpaseo/plugin/client";
+import { confirmDialog } from "../../components/confirm-dialog";
+import { tasksDeleteEmptyRpc } from "../../../shared/tasks-rpc";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { MENU, type MenuItem, type MenuSection } from "../../ui/menu/cascade-menu";
@@ -52,6 +55,7 @@ export interface CardMenuActions {
   unarchive?(): void;
   /** A task in review or done: Archive, as Paseo's own. */
   archive?(): void;
+  deleteEmpty?(): void;
 }
 
 /**
@@ -65,7 +69,7 @@ export interface CardMenuActions {
 export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof cardStrings>, given: CardMenuActions): MenuSection[] {
   // Another host's task on the all-hosts board: renames, titles and marks
   // go through this plugin's server, which only knows its own host.
-  const actions = remoteCard(card) ? { ...given, rename: undefined, autoTitle: undefined, read: undefined, unread: undefined, stop: undefined } : given;
+  const actions = remoteCard(card) ? { ...given, rename: undefined, autoTitle: undefined, read: undefined, unread: undefined, stop: undefined, deleteEmpty: undefined } : given;
   const location = card.location;
   const copies: [key: string, label: string, toast: string, icon: string, shortcut: string, text: string | null][] = [
     // A provider subagent's id is its tool call's, not a session's.
@@ -145,6 +149,9 @@ export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof card
         ...(actions.unread ? [{ key: "unread", label: strings.markUnread, shortcut: "N", leading: <UnreadIcon size={MENU.icon} color={actions.iconColor ?? "#737373"} />, onSelect: actions.unread }] : []),
         ...(actions.unarchive ? [{ key: "unarchive", label: strings.details.unarchive, icon: "ArchiveRestore", shortcut: "A", onSelect: actions.unarchive }] : []),
         ...(actions.archive ? [{ key: "archive", label: strings.details.archive, icon: "Archive", shortcut: "A", onSelect: actions.archive }] : []),
+        ...(card.awaitingFirstMessage && actions.deleteEmpty
+          ? [{ key: "delete-empty", label: strings.deleteEmpty, icon: "Trash2", danger: true, onSelect: actions.deleteEmpty }]
+          : []),
       ],
     },
   ];
@@ -198,8 +205,31 @@ export function CardContextMenu(props: {
 }) {
   const { point } = props;
   const copy = useMenuCopy();
+  const deleteEmptyRpc = useRpc(tasksDeleteEmptyRpc);
+  const toast = useToast();
+  const deleteEmpty = () => {
+    const { card, strings } = props;
+    const title = strings.deleteEmpty;
+    const message = strings.deleteEmptyMessage(card.title);
+    const cancelLabel = strings.cancelTitle;
+    const failed = (error: unknown) => toast.error(strings.deleteEmptyFailed(error instanceof Error ? error.message : String(error)));
+    const remove = async () => {
+      const result = await deleteEmptyRpc({ agentId: card.id });
+      if (!result.deleted) toast.error(strings.deleteEmptyChanged);
+    };
+    if (Platform.OS === "web") {
+      void confirmDialog({ title, message, confirmLabel: title, cancelLabel, destructive: true })
+        .then((confirmed) => { if (confirmed) return remove(); })
+        .catch(failed);
+      return;
+    }
+    Alert.alert(title, message, [
+      { text: cancelLabel, style: "cancel" },
+      { text: title, style: "destructive", onPress: () => void remove().catch(failed) },
+    ]);
+  };
   const [editing, setEditing] = useState(false);
-  const sections = cardMenuSections(props.card, props.strings, { ...props.actions, copy, rename: () => setEditing(true), iconColor: props.actions.iconColor ?? props.theme.colors.foregroundMuted });
+  const sections = cardMenuSections(props.card, props.strings, { ...props.actions, copy, deleteEmpty, rename: () => setEditing(true), iconColor: props.actions.iconColor ?? props.theme.colors.foregroundMuted });
   const scale = useTasksFontScale();
   // Read once, on the menu's first render: what the key did is not redone when the card changes.
   const [shortcut] = useState(() => (props.shortcut ? cardMenuShortcut(sections, props.shortcut) : null));

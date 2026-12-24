@@ -21,6 +21,7 @@ import { HOST_FONT, TaskText as Text, TasksTypography } from "../typography";
 import { useTasksLanguage } from "../i18n";
 import { useSidebarOverviewSupport } from "./sidebar-version";
 import { SidebarOverview } from "./sidebar-overview";
+import { foldOnBoardPress } from "./workspace-sidebar";
 import { requestSidebarLane } from "./sidebar-lane";
 import { canShowAllHosts, useAllHostsBoard, useAllHostsCounts, useConfiguredHosts } from "./all-hosts";
 import { useTasksSettings } from "./enabled";
@@ -126,7 +127,10 @@ function TasksRow(props: PluginSidebarItemProps & { label: string; trailing?: Re
         label={props.label}
         active={props.currentScreen?.screenId === SCREEN_ID}
         trailing={props.trailing}
-        onPress={() => props.openScreen({ screenId: SCREEN_ID, params: encodeBoardParams(lastBoardParams(props.host.id)) })}
+        onPress={() => {
+          props.openScreen({ screenId: SCREEN_ID, params: encodeBoardParams(lastBoardParams(props.host.id)) });
+          foldOnBoardPress(props);
+        }}
       />
     </View>
   );
@@ -226,9 +230,9 @@ function useSidebarQuestionsAndHidden(
     () => effectiveCard(props.settings, props.layout.compact),
     [props.settings, props.layout.compact],
   );
-  const navRef = useRef({ hostId: props.host.id, screenId: props.currentScreen?.screenId, openScreen: props.openScreen });
+  const navRef = useRef({ hostId: props.host.id, screenId: props.currentScreen?.screenId, openScreen: props.openScreen, layout: props.layout, host: props.host });
   useInsertionEffect(() => {
-    navRef.current = { hostId: props.host.id, screenId: props.currentScreen?.screenId, openScreen: props.openScreen };
+    navRef.current = { hostId: props.host.id, screenId: props.currentScreen?.screenId, openScreen: props.openScreen, layout: props.layout, host: props.host };
   });
   const clearFilters = useCallback((openBoard: boolean) => {
     const { hostId, screenId, openScreen } = navRef.current;
@@ -242,6 +246,7 @@ function useSidebarQuestionsAndHidden(
     rememberBoardRoute(hostId, route, cleared);
     if (openBoard && screenId !== SCREEN_ID) {
       openScreen({ screenId: SCREEN_ID, params: route });
+      foldOnBoardPress(navRef.current);
     }
   }, []);
   const onClearFilters = useCallback(() => clearFilters(true), [clearFilters]);
@@ -410,6 +415,8 @@ function OverviewTasksEntry(props: PluginSidebarItemProps & { settings: TasksSet
             }}
             onOpen={(lane) => {
               if (lane === "needs_input" && cards.length) return dialog.open(cards[0]!);
+              // 已打开的看板可能只高亮泳道，不会重新触发挂载或可见性回调。
+              foldOnBoardPress(props);
               if (!props.layout.compact && props.currentScreen?.screenId === SCREEN_ID) {
                 requestSidebarLane(host.id, lane ?? "overview");
                 return;

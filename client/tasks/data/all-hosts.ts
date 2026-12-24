@@ -172,7 +172,7 @@ export function hostCalls(current: () => readonly HostPart[]): HostCalls {
       if (shower && shower !== part) return;
       part?.tasks.resolveParent(agentId);
     },
-    refreshParent: (agentId) => owner(agentId).refreshParent(agentId),
+    refreshParent: (agentId, onRestored) => owner(agentId).refreshParent(agentId, onRestored),
     // Marks live on this plugin's server, which only the board's own host has.
     refreshReads: () => own().tasks.refreshReads(),
     refreshUnreads: () => own().tasks.refreshUnreads(),

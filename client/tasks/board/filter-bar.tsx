@@ -54,6 +54,7 @@ const actionIconSize = (scale: number) => Platform.OS === "web" ? taskControlHei
 const laneWidthIconSize = (scale: number) => Math.round(16 * Math.max(1, scale));
 
 export type EmptyLanes = { collapsed: boolean; disabled: boolean; onToggle(): void };
+type SingleLane = { active: boolean; onToggle(): void };
 
 function MoreActions({ board, theme, items, updateAvailable }: { board: BoardController; theme: PluginTheme; items: MenuSection["items"]; updateAvailable: boolean }) {
   const scale = useTasksFontScale();
@@ -113,6 +114,8 @@ export const KEY_HINTS_MIN_WIDTH = 1200;
 export const DesktopToolbar = memo(DesktopToolbarView);
 
 function DesktopToolbarView(props: {
+  onCreate(): void;
+  expand?: { maximized: boolean; toggle(): void };
   board: BoardController;
   theme: PluginTheme;
   searchRef: Ref<NativeTextInput>;
@@ -127,6 +130,7 @@ function DesktopToolbarView(props: {
   /** The details sidebar's switch at the bar's right end; `sheet` when the details rise from the bottom. */
   sidebar?: { open: boolean; onToggle(): void; sheet?: boolean };
   emptyLanes: EmptyLanes;
+  singleLane: SingleLane;
   /**
    * A narrow board's one-row header: the filter bar folds into this button
    * (its count of active filters on a badge), which opens the filter sheet,
@@ -167,10 +171,13 @@ function DesktopToolbarView(props: {
   const openSettings = tasksSettingsOpener();
   const updateAvailable = useUpdateIndicator(board.hostId, board.visible);
   const updateLabel = SETTINGS_STRINGS[useTasksLanguage()].versionBadge;
-  const actionCount = (props.filters ? 4 : 1) + Number(!!props.sidebar);
-  const compactActions = actionWidth > 0 && actionWidth < actionCount * roundButtonSize(scale) + (1 + Number(!!props.sidebar) + Number(!!props.filters)) * (toolbarButtonSize(scale) - roundButtonSize(scale)) + (actionCount - 1) * TOOLBAR_GAP;
+  const expandLabel = props.expand?.maximized ? (board.language === "zh" ? "还原侧栏" : "Restore sidebar") : (board.language === "zh" ? "最大化侧栏" : "Maximize sidebar");
+  const actionGap = props.filters ? 6 : TOOLBAR_GAP;
+  const actionCount = (props.filters ? 5 : 1) + Number(!!props.sidebar) + 1 + Number(!!props.expand);
+  const compactActions = actionWidth > 0 && actionWidth < actionCount * roundButtonSize(scale) + (1 + Number(!!props.sidebar) + (props.filters ? 2 : 0)) * (toolbarButtonSize(scale) - roundButtonSize(scale)) + (actionCount - 1) * actionGap;
   const moreItems: MenuSection["items"] = [
     ...(compactActions && props.filters ? [
+      { key: "single-lane", label: strings.singleLane.enable, checked: props.singleLane.active, onSelect: props.singleLane.onToggle },
       { key: "empty", label: props.emptyLanes.collapsed ? strings.emptyLanes.expand : strings.emptyLanes.collapse, disabled: props.emptyLanes.disabled, onSelect: props.emptyLanes.onToggle },
       { key: "archived", label: strings.archivedLane.row, shortcut: "⇧A", checked: board.showArchived, onSelect: () => board.setShowArchived(!board.showArchived) },
     ] : []),
@@ -271,7 +278,16 @@ function DesktopToolbarView(props: {
       <View testID="desktop-toolbar-total" pointerEvents="none" style={{ flexShrink: 0, alignItems: "center" }}>
         <RollingTotal board={board} style={{ fontSize: F.base, fontWeight: "600", color: colors.foreground, fontVariant: ["tabular-nums"] }} />
       </View>
-      <View testID="desktop-toolbar-end" onLayout={(event) => setActionWidth(event.nativeEvent.layout.width)} style={{ flex: 1, flexBasis: 0, minWidth: 0, flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: TOOLBAR_GAP }}>
+      <View testID="desktop-toolbar-end" onLayout={(event) => setActionWidth(event.nativeEvent.layout.width)} style={{ flex: 1, flexBasis: 0, minWidth: 0, flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: actionGap }}>
+      {props.expand ? <RoundButton icon={props.expand.maximized ? "Minimize2" : "Maximize2"} label={expandLabel} tip={expandLabel}
+        theme={theme} onPress={props.expand.toggle} testID="toolbar-maximize" size={roundButtonSize(scale)} /> : null}
+      {inlineSearch && !compactActions ? (
+        <HoverPressable hoverTheme={theme} accessibilityRole="button" accessibilityLabel={strings.newConversation} testID="toolbar-new-task" onPress={props.onCreate}
+          style={() => ({ flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 6, paddingHorizontal: 10, height: toolbarButtonSize(scale), backgroundColor: colors.accent })}>
+          <Icon name="Plus" size={15} color={colors.accentForeground} />
+          <Text style={{ color: colors.accentForeground, fontSize: F.base, fontWeight: "600" }}>{strings.newConversation}</Text>
+        </HoverPressable>
+      ) : <RoundButton icon="Plus" label={strings.newConversation} tip={strings.newConversation} theme={theme} onPress={props.onCreate} testID="toolbar-new-task" size={roundButtonSize(scale)} />}
       {compactActions ? (
         <>
           {props.filters ? <RoundButton icon="Filter" label={strings.filters} theme={theme} badge={props.filters.count} onPress={props.filters.onPress} size={roundButtonSize(scale)} iconSize={roundIconSize(scale)} testID="toolbar-filters" /> : null}
@@ -295,6 +311,7 @@ function DesktopToolbarView(props: {
       ) : null}
       {props.filters ? (
         <>
+          <SingleLaneButton singleLane={props.singleLane} strings={strings} theme={theme} />
           <EmptyLanesButton emptyLanes={props.emptyLanes} strings={strings} theme={theme} />
           <RoundButton
             icon="Archive"
@@ -363,6 +380,16 @@ function ToolbarSearchReveal(props: { visible: boolean; width?: number; children
   >
     <View style={{ width: props.width ?? "100%", flexDirection: "row", alignItems: "center" }}>{props.children}</View>
   </Animated.View>;
+}
+
+function SingleLaneButton({ singleLane, strings, theme }: { singleLane: SingleLane; strings: BoardController["strings"]; theme: PluginTheme }) {
+  const scale = useTasksFontScale();
+  const label = singleLane.active ? strings.singleLane.disable : strings.singleLane.enable;
+  return (
+    <RoundButton icon="Columns3" borderless active={singleLane.active} selected={singleLane.active}
+      label={label} tip={label} theme={theme} onPress={singleLane.onToggle} testID="single-lane-toggle"
+      size={toolbarButtonSize(scale)} iconSize={actionIconSize(scale)} />
+  );
 }
 
 /** Folds the empty lanes to slim strips, or opens them again. */
@@ -546,6 +573,7 @@ function DesktopFilterBarView(props: {
   onMore(): void;
   /** The empty lanes' fold; the desktop bar keeps it beside the board's other switches. */
   emptyLanes?: EmptyLanes;
+  singleLane: SingleLane;
 }) {
   const { board, theme, options, menu, setMenu } = props;
   const home = useHomeDirectory();
@@ -719,6 +747,7 @@ function DesktopFilterBarView(props: {
       <View testID="filter-bar-end" pointerEvents="box-none" onLayout={fit.box("end")} style={{ flexShrink: tablet ? 0 : 1, maxWidth: "100%", marginLeft: "auto", height: toolbarButtonSize(scale), flexDirection: "row", alignItems: "center", gap: TOOLBAR_GAP, zIndex: menu === "sort" || menu === "laneWidth" ? 2 : 1 }}>
         {tablet ? null : (
           <>
+            <SingleLaneButton singleLane={props.singleLane} strings={strings} theme={theme} />
             {props.emptyLanes ? <EmptyLanesButton emptyLanes={props.emptyLanes} strings={strings} theme={theme} /> : null}
             {subtasksSwitch}
             {archivedSwitch}
@@ -1069,7 +1098,7 @@ function Divider({ theme, testID }: { theme: PluginTheme; testID?: string }) {
  * icons before native labels truncate; desktop sorts retain `labelMaxWidth`.
  * `compact` drops it for the icon alone, which reads it out.
  */
-function MenuButton(props: { icon: string | React.ReactElement; label: string; compact?: boolean; accessibilityLabel?: string; labelMaxWidth?: number; tip?: string; open: boolean; onPress(): void; theme: PluginTheme; children: ReactNode; testID?: string }) {
+function MenuButton(props: { icon: string | React.ReactElement; label: string; compact?: boolean; disabled?: boolean; accessibilityLabel?: string; labelMaxWidth?: number; tip?: string; open: boolean; onPress(): void; theme: PluginTheme; children: ReactNode; testID?: string }) {
   const colors = props.theme.colors;
   const scale = useTasksFontScale();
   const iconOnly = !!props.compact;
@@ -1080,6 +1109,7 @@ function MenuButton(props: { icon: string | React.ReactElement; label: string; c
         testID={props.testID}
         accessibilityRole="button"
         accessibilityLabel={props.accessibilityLabel ?? (props.compact ? props.label : undefined)}
+        disabled={props.disabled}
         accessibilityState={{ expanded: props.open }}
         // An open menu covers where the tip would show.
         {...tipProps(props.open ? undefined : props.tip)}

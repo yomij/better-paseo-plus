@@ -4,7 +4,7 @@ import { useRpc } from "../../debug/use-rpc";
 import { useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Alert, Platform } from "react-native";
-import { tasksArchiveSubagentRpc, tasksCapabilitiesRpc, tasksReadRpc, tasksReadSubagentRpc, tasksStopRpc, tasksStoppedRpc, tasksUnarchiveRpc, tasksUnarchiveSubagentRpc, tasksUnreadRpc, tasksUnreadSubagentRpc } from "../../../shared/tasks-rpc";
+import { tasksArchiveSubagentRpc, tasksCapabilitiesRpc, tasksContinuationRpc, tasksReadRpc, tasksReadSubagentRpc, tasksStopRpc, tasksStoppedRpc, tasksUnarchiveRpc, tasksUnarchiveSubagentRpc, tasksUnreadRpc, tasksUnreadSubagentRpc } from "../../../shared/tasks-rpc";
 import { readKey, taskKeyOn, type TaskCard, type TaskPermission, type TaskPermissionAction } from "../model";
 import { useTasksLanguage, type TasksLanguage } from "../i18n";
 import { confirmDialog } from "../../components/confirm-dialog";
@@ -720,6 +720,7 @@ export interface UnreadControl {
   /** The request is out; the button waits and takes no second press. */
   pending(agentId: string): boolean;
   press(card: TaskCard): void;
+  setContinuation(card: TaskCard, enabled: boolean): void;
 }
 
 /**
@@ -739,6 +740,7 @@ export function useUnreadControl(options: {
   toast?: Pick<ReturnType<typeof useToast>, "error">;
 }): UnreadControl {
   const unreadRpc = useRpc(tasksUnreadRpc);
+  const continuationRpc = useRpc(tasksContinuationRpc);
   const unreadSubagentRpc = useRpc(tasksUnreadSubagentRpc);
   const hostToast = useToast();
   const toast = options.toast ?? hostToast;
@@ -746,8 +748,8 @@ export function useUnreadControl(options: {
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const pendingRef = useRef<ReadonlySet<string>>(pendingIds);
   const mountedRef = useRef(false);
-  const latest = useRef({ unreadRpc, unreadSubagentRpc, toast, language, onUnread: options.onUnread, onUnreadCard: options.onUnreadCard, isBusy: options.isBusy });
-  latest.current = { unreadRpc, unreadSubagentRpc, toast, language, onUnread: options.onUnread, onUnreadCard: options.onUnreadCard, isBusy: options.isBusy };
+  const latest = useRef({ unreadRpc, unreadSubagentRpc, continuationRpc, toast, language, onUnread: options.onUnread, onUnreadCard: options.onUnreadCard, isBusy: options.isBusy });
+  latest.current = { unreadRpc, unreadSubagentRpc, continuationRpc, toast, language, onUnread: options.onUnread, onUnreadCard: options.onUnreadCard, isBusy: options.isBusy };
 
   const setPending = useCallback((agentId: string, pending: boolean) => {
     if (pendingRef.current.has(agentId) === pending) return;
@@ -765,21 +767,24 @@ export function useUnreadControl(options: {
     };
   }, []);
 
-  const failed = useCallback((detail: string) => {
-    const zh = latest.current.language === "zh";
-    latest.current.toast.error(zh ? `保持未读失败：${detail}` : `Could not keep unread: ${detail}`);
-  }, []);
-
-  const press = useCallback((card: TaskCard) => {
-    if (card.lane !== "done" || card.archived) return;
+  // 两种标记都写入本机插件，复用同一把请求锁，直到新快照生效再允许下一次拖动。
+  const update = useCallback((card: TaskCard, action: "unread" | "set" | "read-and-set" | "clear") => {
+    const failed = (detail: string) => {
+      const zh = latest.current.language === "zh";
+      const message = action === "unread" ? (zh ? "保持未读失败：" : "Could not keep unread: ")
+        : (zh ? "更新待继续状态失败：" : "Could not update follow-up: ");
+      latest.current.toast.error(message + detail);
+    };
     const key = readKey(card);
     if (pendingRef.current.has(key) || latest.current.isBusy?.(key)) return;
     const agentId = card.id;
     setPending(key, true);
     const timeoutMessage = latest.current.language === "zh" ? "请求没有响应。" : "The request did not answer.";
-    const send = () => card.subagent
-      ? latest.current.unreadSubagentRpc({ parentAgentId: card.parent!.id, id: agentId, updatedAt: card.timing.updatedAt })
-      : latest.current.unreadRpc({ agentIds: [agentId] });
+    const send = () => {
+      if (action !== "unread") return latest.current.continuationRpc({ agentId, action, lastUserMessageAt: card.timing.lastUserMessageAt });
+      if (card.subagent) return latest.current.unreadSubagentRpc({ parentAgentId: card.parent!.id, id: agentId, updatedAt: card.timing.updatedAt });
+      return latest.current.unreadRpc({ agentIds: [agentId] });
+    };
     void withTimeout(Promise.resolve().then(send), READ_RPC_TIMEOUT_MS, timeoutMessage)
       .then(async (result) => {
         if (!mountedRef.current) return;
@@ -804,11 +809,21 @@ export function useUnreadControl(options: {
       .finally(() => {
         if (mountedRef.current) setPending(key, false);
       });
-  }, [failed, setPending]);
+  }, [setPending]);
 
+  const press = useCallback((card: TaskCard) => {
+    if (!card.archived && (card.lane === "done" || card.awaitingNextMessage)) update(card, "unread");
+  }, [update]);
+  const setContinuation = useCallback((card: TaskCard, enabled: boolean) => {
+    if (card.subagent || card.archived) return;
+    if (!enabled) {
+      if (card.awaitingNextMessage) update(card, "clear");
+    } else if (card.lane === "done") update(card, "set");
+    else if (card.lane === "review" && card.status === "unread" && card.readable) update(card, "read-and-set");
+  }, [update]);
   const pending = useCallback((agentId: string) => pendingRef.current.has(agentId), [pendingIds]);
 
-  return useMemo(() => ({ pending, press }), [pending, press]);
+  return useMemo(() => ({ pending, press, setContinuation }), [pending, press, setContinuation]);
 }
 
 /** Archive / unarchive for a provider subagent card (plugin-side mark, no daemon record). */
@@ -914,7 +929,7 @@ export interface UnarchiveControl {
   available: boolean;
   /** The request is out; the row says so and takes no second press. */
   pending(agentId: string, hostId?: string | null): boolean;
-  press(agentId: string, remote?: RemoteUnarchiveTarget): void;
+  press(agentId: string, remote?: RemoteUnarchiveTarget, onRestored?: (card: TaskCard) => void): void;
 }
 
 /**
@@ -925,7 +940,7 @@ export interface UnarchiveControl {
 export function useUnarchiveControl(options: {
   available: boolean;
   /** Read the agent again: whether it is still archived, or null when it is gone. */
-  verify(agentId: string): Promise<boolean | null>;
+  verify(agentId: string, onRestored?: (card: TaskCard) => void): Promise<boolean | null>;
   toast?: Pick<ReturnType<typeof useToast>, "error">;
 }): UnarchiveControl {
   const unarchiveRpc = useRpc(tasksUnarchiveRpc);
@@ -952,7 +967,7 @@ export function useUnarchiveControl(options: {
     setPendingIds(next);
   }, []);
 
-  const press = useCallback((agentId: string, remote?: RemoteUnarchiveTarget) => {
+  const press = useCallback((agentId: string, remote?: RemoteUnarchiveTarget, onRestored?: (card: TaskCard) => void) => {
     const key = taskKeyOn(agentId, remote?.hostId ?? null);
     if ((!options.available && !remote) || pendingRef.current.has(key)) return;
     setPending(key, true);
@@ -980,7 +995,10 @@ export function useUnarchiveControl(options: {
       if (remote) return await restoreRemote(remote);
       const result = await withTimeout(latest.current.unarchiveRpc({ agentId }), UNARCHIVE_RPC_TIMEOUT_MS, timeoutMessage);
       if (!result.ok) throw new Error(result.error ?? (zh ? "未知错误。" : "Unknown error."));
-      return await latest.current.verify(agentId);
+      if (!onRestored) return await latest.current.verify(agentId);
+      return await latest.current.verify(agentId, (card) => {
+        if (mountedRef.current) onRestored(card);
+      });
     };
     void Promise.resolve().then(restore)
       .then((archived) => {
@@ -1007,6 +1025,8 @@ export interface ArchiveControl {
   /** `owner`: the daemon that runs the task, taken when it was pressed (the all-hosts board); else the control's API decides now. */
   /** `stillOn`: whether the task pressed is still the one to archive, asked again once a confirmation is given. */
   press(agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean): void;
+  /** 批量操作逐条等待同一个归档请求，由调用方汇总错误，避免连续弹出提示。 */
+  archiveOne(agentId: string, owner: PaseoApi): Promise<boolean> | undefined;
 }
 
 /** The daemon archives at once; past this the request has failed. */
@@ -1052,7 +1072,7 @@ export function useArchiveControl(options: {
     setPendingIds(next);
   }, []);
 
-  const press = useCallback((agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean) => {
+  const requestArchive = useCallback((agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean, silent = false) => {
     const zh = latest.current.language === "zh";
     // The daemon that runs the task, taken now: on the all-hosts board the
     // list of its children and every archive go to that host, even if the
@@ -1069,23 +1089,21 @@ export function useArchiveControl(options: {
       const request = scope
         ? archiveScope(paseo, agentId, scope, progress)
         : withTimeout(Promise.resolve().then(() => paseo.agents.ref(agentId).archive()), ARCHIVE_TIMEOUT_MS, timeoutMessage);
-      void request
+      return request.then(() => true)
         .catch((error: unknown) => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || silent) return false;
           const detail = shortError(error);
           const partial = progress.detached || progress.archived
             ? zh ? `已解除 ${progress.detached} 个关联，已归档 ${progress.archived} 个任务；请检查其余任务。` : `Detached ${progress.detached} and archived ${progress.archived}; check the remaining tasks.`
             : "";
           latest.current.toast.error(zh ? `归档失败：${detail}${partial}` : `Could not archive: ${detail}${partial ? ` ${partial}` : ""}`);
+          return false;
         })
         .finally(() => {
           if (mountedRef.current) setPending(agentId, paseo, false);
         });
     };
-    if (scope !== "tree") {
-      run();
-      return;
-    }
+    if (scope !== "tree") return run();
     const title = zh ? "归档所有子任务？" : "Archive all subtasks?";
     const message = zh ? "当前卡片和所有子任务都会归档。运行中的子任务将被中断。" : "This task and all subtasks will be archived. Running subtasks will be interrupted.";
     const confirmLabel = zh ? "归档全部" : "Archive all";
@@ -1100,5 +1118,9 @@ export function useArchiveControl(options: {
   }, [setPending]);
 
   const pending = useCallback((agentId: string, owner?: PaseoApi) => (owner ? pendingIds.get(agentId)?.has(owner) === true : pendingIds.has(agentId)), [pendingIds]);
-  return useMemo(() => ({ pending, press }), [pending, press]);
+  return useMemo(() => ({
+    pending,
+    press: (agentId: string, scope?: ArchiveScope, owner?: PaseoApi, stillOn?: () => boolean) => { void requestArchive(agentId, scope, owner, stillOn); },
+    archiveOne: (agentId: string, owner: PaseoApi) => requestArchive(agentId, undefined, owner, undefined, true),
+  }), [pending, requestArchive]);
 }

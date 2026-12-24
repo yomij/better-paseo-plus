@@ -249,10 +249,16 @@ export function laneLayout(viewport: number, expanded: number, collapsed: number
  * native tablets keeps expanded lanes at their all-open width when folding
  * another lane, so their cards do not reflow during the fold animation.
  */
-export function boardLaneLayout(boardWidth: number, order: readonly LaneId[], collapsed: readonly LaneId[], size: LaneWidth = "default", viewport = boardWidth, sizing: "fit" | "stable" = "fit"): LaneLayout {
+export function boardLaneLayout(boardWidth: number, order: readonly LaneId[], collapsed: readonly LaneId[], size: LaneWidth = "default", viewport = boardWidth, sizing: "fit" | "stable" | "single" = "fit"): LaneLayout {
   const activeCollapsed = sizing === "stable" ? 0 : ACTIVE_LANE_ORDER.filter((id) => collapsed.includes(id)).length;
   const activeExpanded = ACTIVE_LANE_ORDER.length - activeCollapsed;
   const { laneWidth } = laneLayout(boardWidth, Math.max(1, activeExpanded), activeCollapsed, size);
+  if (sizing === "single") {
+    // 用进入单列前的手动折叠状态算出原列宽。仅在空间不足时缩窄，留不下折叠条时允许横滚。
+    const fixed = 2 * LANES.edge + (order.length - 1) * (LANES.collapsed + LANES.gap);
+    const width = Math.max(LANES.narrow, Math.min(laneWidth, viewport - fixed));
+    return { laneWidth: width, contentWidth: fixed + width, scroll: fixed + width > viewport };
+  }
   const lanesWidth = order.reduce((sum, id) => sum + (collapsed.includes(id) ? LANES.collapsed : laneWidth), 0);
   const contentWidth = Math.max(viewport, 2 * LANES.edge + Math.max(0, order.length - 1) * LANES.gap + lanesWidth);
   return { laneWidth, contentWidth, scroll: contentWidth > viewport };

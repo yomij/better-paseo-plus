@@ -6,12 +6,12 @@ import { execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "../paseo-types";
 import { TASKS_SETTINGS } from "../../shared/tasks-settings";
 import { subagentReadKey } from "../../shared/subagent-read";
-import { createStopMarks, createSubagentMarks, readMarksPath, stopMarksPath, unreadMarksPath, type SubagentMarksStore } from "./stop-marks";
+import { createContinuationMarks, createStopMarks, createSubagentMarks, readMarksPath, stopMarksPath, unreadMarksPath, type SubagentMarksStore } from "./stop-marks";
 import { withWorkspaceApi, workspaceApi, closeWorkspaceSession, connectHostDaemon, createSubagentWatch, hasHostDaemon, type HostDaemon, type SubagentWatch } from "./provider-subagents";
 import { iconThemeColor } from "./icon-color";
 import { createSessionTokenReader, createSessionTokenWatch, type SessionTokenReader } from "./session-tokens";
 import { createParentOriginWatch, type ParentOriginWatch } from "./parent-origins";
-import { tasksArchiveSubagentRpc, tasksCapabilitiesRpc, tasksChunkRpc, tasksLabelsRpc, tasksParentOriginsRpc, tasksProjectIconsRpc, tasksReadRpc, tasksReadSubagentRpc, tasksReadsRpc, tasksRenameRpc, tasksStopRpc, tasksStoppedRpc, tasksSessionTokensRpc, tasksSessionTokensWatch, tasksSubagentArchivesRpc, tasksSubagentMarksRpc, tasksSubagentTimelineRpc, tasksSubagentsRpc, tasksSyncRpc, tasksUnarchiveRpc, tasksUnarchiveSubagentRpc, tasksUnreadClearRpc, tasksUnreadRpc, tasksUnreadSubagentRpc, tasksUnreadsRpc } from "../../shared/tasks-rpc";
+import { tasksArchiveSubagentRpc, tasksCapabilitiesRpc, tasksChunkRpc, tasksContinuationRpc, tasksDeleteEmptyRpc, tasksLabelsRpc, tasksParentOriginsRpc, tasksProjectIconsRpc, tasksReadRpc, tasksReadSubagentRpc, tasksReadsRpc, tasksRenameRpc, tasksStopRpc, tasksStoppedRpc, tasksSessionTokensRpc, tasksSessionTokensWatch, tasksSubagentArchivesRpc, tasksSubagentMarksRpc, tasksSubagentTimelineRpc, tasksSubagentsRpc, tasksSyncRpc, tasksUnarchiveRpc, tasksUnarchiveSubagentRpc, tasksUnreadClearRpc, tasksUnreadRpc, tasksUnreadSubagentRpc, tasksUnreadsRpc } from "../../shared/tasks-rpc";
 
 import { TASKS_CHUNK } from "../tasks-chunk";
 import { registerTitleGeneration } from "./title-generation";
@@ -323,7 +323,7 @@ async function readLabels(host: HostDaemonAccess): Promise<Array<{ name: string;
   }
 }
 
-async function markRead(host: HostDaemonAccess, agentIds: string[]): Promise<{ ok: boolean; error: string | null }> {
+async function markRead(host: HostDaemonAccess, agentIds: string[], stillCurrent?: () => Promise<boolean>): Promise<{ ok: boolean; error: string | null }> {
   if (!agentIds.every((agentId) => AGENT_ID_PATTERN.test(agentId))) return { ok: false, error: "Invalid agent ID." };
   const daemon = await host.connect();
   if (!daemon) return { ok: false, error: "Could not reach the Paseo daemon." };
@@ -338,6 +338,7 @@ async function markRead(host: HostDaemonAccess, agentIds: string[]): Promise<{ o
         const issue = source ? await taskDirectoryIssue(source.agent.cwd) : { code: "agent_missing" as const, detail: null };
         if (issue) return { ok: false, error: taskIssueError(issue) };
       }
+      if (stillCurrent && !await stillCurrent()) return { ok: false, error: "The conversation has changed." };
       await daemon.clearAgentAttention(agentIds);
       return { ok: true, error: null };
     };
@@ -397,6 +398,7 @@ export function registerTasksServer(
   unreads = createStopMarks(unreadMarksPath()),
   subagentMarksOrLegacyReads?: SubagentMarksStore | ReturnType<typeof createStopMarks>,
 ): () => void {
+  const continuations = createContinuationMarks();
   const isMarksStore = (value: unknown): value is SubagentMarksStore => (
     typeof value === "object" && value !== null && typeof (value as SubagentMarksStore).snapshot === "function"
   );
@@ -498,16 +500,46 @@ export function registerTasksServer(
       await daemon.close();
     }
   });
+  server.handle(tasksDeleteEmptyRpc, async ({ agentId }, { paseo }) => {
+    if (!AGENT_ID_PATTERN.test(agentId)) throw new Error("Invalid agent ID.");
+    const daemon = await host.connect();
+    if (!daemon) throw new Error("Could not reach the Paseo daemon.");
+    try {
+      if (!daemon.deleteAgent) throw new Error("This Paseo cannot delete agents.");
+      const source = paseo.agents.ref(agentId);
+      // 卡片只是菜单打开时的快照。旧会话可能缺失消息时间，不能只凭该字段执行永久删除。
+      const page = await source.timeline.refetch({ direction: "tail", projection: "projected", limit: 1 });
+      if (page.error) throw new Error(page.error);
+      if (page.entries.length || page.hasOlder || page.reset) return { deleted: false };
+      // 宿主的删除接口会中断运行中的智能体，最后一次异步读取必须检查当前状态。
+      const agent = (await source.refresh())?.agent;
+      if (!agent || agent.status !== "idle" || agent.lastUserMessageAt !== null || agent.activeTurn ||
+          agent.archivedAt || agent.requiresAttention || agent.attentionReason || agent.pendingPermissions.length ||
+          agent.lastUsage || agent.lastError || agent.background || agent.backgroundWork?.count ||
+          agent.labels?.["paseo.parent-agent-id"] || agent.labels?.["paseo.schedule-id"]) {
+        return { deleted: false };
+      }
+      await daemon.deleteAgent(agentId);
+      return { deleted: true };
+    } finally {
+      await daemon.close().catch(() => {});
+    }
+  });
   const availability = createTaskAvailability(titleSettings, host.available, async () => (await resolveCli()) !== null, host.connect);
   server.handle(tasksAvailabilityRpc, async (input, { paseo }) => availability(await workspaceApi(paseo), input.agentIds, input.roundId));
   server.handle(conversationSearchRpc, async (input, { paseo }) => searchConversationPage(await workspaceApi(paseo), host, input));
-  // A new turn means a new prompt: the agent is no longer "stopped manually", nor read.
+  // 只有新回合和归档才结束待继续；打开会话会清未读，但不应清掉用户的跟进计划。
+  async function clearTurnMarks(id: string) {
+    await Promise.all([stops.clear(id), reads.clear(id), unreads.clear(id), continuations.clear(id).catch((error) => {
+      console.error("[better-paseo] clear continuation", error);
+    })]);
+  }
   onHookEvent(server, "agent.turn.before", async ({ agent }, context) => {
     whenTasksEnabled(context?.paseo, (api) => {
       void subagents.ensure(api);
       void parentOrigins.ensure(api);
     });
-    await Promise.all([stops.clear(agent.id), reads.clear(agent.id), unreads.clear(agent.id)]);
+    await clearTurnMarks(agent.id);
   });
   // A session opened from storage replays its subagents without an update; read its list after.
   onSessionOpen(server, (request, context) => {
@@ -525,8 +557,9 @@ export function registerTasksServer(
     whenTasksEnabled(context?.paseo, (api) => parentOrigins.archived(api, agent.id, archivedAt).catch((error: unknown) => {
       console.error(`[better-paseo] parent origins after archiving ${agent.id}: ${error instanceof Error ? error.message : String(error)}`);
     }));
-    await Promise.all([stops.clear(agent.id), reads.clear(agent.id), unreads.clear(agent.id)]);
+    await clearTurnMarks(agent.id);
   });
+  const listContinuations = async () => (await continuations.list()).map(({ agentId, stoppedAt }) => ({ agentId, markedAt: stoppedAt }));
   const listAgentReads = async () => (await reads.list()).map(({ stoppedAt, ...mark }) => ({ ...mark, readAt: stoppedAt }));
   const listAgentUnreads = async () => (await unreads.list()).map(({ agentId, stoppedAt }) => ({ agentId, unreadAt: stoppedAt }));
   const readOrigins = async (paseo: PaseoApi | undefined, since?: string) => {
@@ -555,12 +588,13 @@ export function registerTasksServer(
   server.handle(tasksSyncRpc, async ({ originsSince }, context) => {
     // Use the persisted snapshot now. Starting the workspace subscription may involve a cold connection.
     if (context?.paseo) whenTasksEnabled(context.paseo, (api) => parentOrigins.ensure(api));
-    const [reads, unreads, origins] = await Promise.all([
+    const [reads, unreads, origins, continuations] = await Promise.all([
       pollField("reads", listAgentReads()),
       pollField("unreads", listAgentUnreads()),
       pollField("origins", readOrigins(undefined, originsSince)),
+      pollField("continuations", listContinuations()),
     ]);
-    return { reads, unreads, origins };
+    return { reads, unreads, origins, continuations };
   });
   server.handle(tasksStoppedRpc, async () => ({ stops: await stops.list() }));
   server.handle(tasksSessionTokensRpc, async ({ agentId }, context) => {
@@ -593,17 +627,17 @@ export function registerTasksServer(
   server.handle(tasksSubagentTimelineRpc, (input) => readSubagentTimeline(host, input));
   server.handle(tasksChunkRpc, ({ id }) => ({ code: TASKS_CHUNK?.id === id ? TASKS_CHUNK.code : null }));
   server.handle(tasksCapabilitiesRpc, async () => ({ stop: (await resolveCli()) !== null, read: host.available() }));
-  // Serialize mutually exclusive transitions (read / unread / archive / unarchive) per provider subagent occurrence key.
+  // 同一对话的手动标记互斥；普通 ID 不含斜杠，不会与 provider 子任务的复合键冲突。
   // The lock map stores a settled cleanup promise so rejecting `run` never leaves an unhandled rejection behind.
-  const subagentLocks = new Map<string, Promise<void>>();
-  const withSubagentLock = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
-    const previous = subagentLocks.get(key) ?? Promise.resolve();
+  const markLocks = new Map<string, Promise<void>>();
+  const withMarkLock = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const previous = markLocks.get(key) ?? Promise.resolve();
     const run = previous.then(fn);
     const cleanup = () => {
-      if (subagentLocks.get(key) === tail) subagentLocks.delete(key);
+      if (markLocks.get(key) === tail) markLocks.delete(key);
     };
     const tail = run.then(cleanup, cleanup);
-    subagentLocks.set(key, tail);
+    markLocks.set(key, tail);
     return run;
   };
   const subagentMarkError = (error: unknown): { ok: false; error: string } => ({
@@ -632,7 +666,7 @@ export function registerTasksServer(
 
   server.handle(tasksReadSubagentRpc, async (input) => {
     const key = subagentReadKey(input.parentAgentId, input);
-    return withSubagentLock(key, async () => {
+    return withMarkLock(key, async () => {
       const issue = subagentOccurrenceIssue(input);
       if (issue) return { ok: false, error: issue };
       try {
@@ -645,7 +679,7 @@ export function registerTasksServer(
   });
   server.handle(tasksUnreadSubagentRpc, async (input) => {
     const key = subagentReadKey(input.parentAgentId, input);
-    return withSubagentLock(key, async () => {
+    return withMarkLock(key, async () => {
       const issue = subagentOccurrenceIssue(input);
       if (issue) return { ok: false, error: issue };
       try {
@@ -658,7 +692,7 @@ export function registerTasksServer(
   });
   server.handle(tasksArchiveSubagentRpc, async (input) => {
     const key = subagentReadKey(input.parentAgentId, input);
-    return withSubagentLock(key, async () => {
+    return withMarkLock(key, async () => {
       const issue = subagentOccurrenceIssue(input);
       if (issue) return { ok: false, error: issue };
       try {
@@ -671,7 +705,7 @@ export function registerTasksServer(
   });
   server.handle(tasksUnarchiveSubagentRpc, async (input) => {
     const key = subagentReadKey(input.parentAgentId, input);
-    return withSubagentLock(key, async () => {
+    return withMarkLock(key, async () => {
       const issue = subagentOccurrenceIssue(input, true);
       if (issue) return { ok: false, error: issue };
       try {
@@ -698,7 +732,7 @@ export function registerTasksServer(
         const runLocked = (index: number): Promise<void> => (
           index >= sortedKeys.length
             ? subagentMarks.markReadMany(sortedKeys, { preserveUnreadAfterRevision: startedRevision })
-            : withSubagentLock(sortedKeys[index]!, () => runLocked(index + 1))
+            : withMarkLock(sortedKeys[index]!, () => runLocked(index + 1))
         );
         try {
           await runLocked(0);
@@ -714,11 +748,41 @@ export function registerTasksServer(
     return result;
   });
 
+  server.handle(tasksContinuationRpc, async ({ agentId, action, lastUserMessageAt }, { paseo }) => {
+    if (!AGENT_ID_PATTERN.test(agentId)) return { ok: false, error: "Invalid agent ID." };
+    return withMarkLock(agentId, async () => {
+      if (action === "clear") {
+        await continuations.clear(agentId);
+        return { ok: true, error: null };
+      }
+      // 从待查看拖入时才确认已读。恢复归档、清除关注都可能跨过一次新输入，落盘前检查原回合。
+      const stillCurrent = async () => {
+        const agent = (await paseo.agents.ref(agentId).refresh())?.agent;
+        return !!agent && !agent.archivedAt && !agent.activeTurn && agent.status !== "running" && !agent.pendingPermissions.length &&
+          agent.attentionReason !== "permission" && agent.lastUserMessageAt === lastUserMessageAt &&
+          (action !== "read-and-set" || (agent.status !== "error" && agent.attentionReason !== "error" && !agent.lastError));
+      };
+      if (action === "read-and-set") {
+        const result = await markRead(host, [agentId], stillCurrent);
+        if (!result.ok) return result;
+      }
+      if (!await stillCurrent()) return { ok: false, error: "The conversation has changed." };
+      if (action === "read-and-set") {
+        await reads.mark(agentId, []);
+        await unreads.clear(agentId);
+      }
+      await continuations.mark(agentId);
+      return { ok: true, error: null };
+    });
+  });
   server.handle(tasksUnreadRpc, async ({ agentIds }) => {
     if (!agentIds.every((agentId) => AGENT_ID_PATTERN.test(agentId))) return { ok: false, error: "Invalid agent ID." };
     for (const agentId of agentIds) {
-      await reads.clear(agentId);
-      await unreads.mark(agentId);
+      await withMarkLock(agentId, async () => {
+        await reads.clear(agentId);
+        await unreads.mark(agentId);
+        await continuations.clear(agentId);
+      });
     }
     void markDaemonUnread(host, agentIds).catch(() => {});
     return { ok: true, error: null };
@@ -753,7 +817,10 @@ export function registerTasksServer(
   });
   server.handle(tasksProjectIconsRpc, async ({ projectIds }) => ({ icons: await readProjectIcons(host, projectIds) }));
   server.handle(tasksReadsRpc, async (input) => {
-    if (input?.agentOnly) return { reads: await listAgentReads() };
+    if (input?.agentOnly) {
+      const [reads, continuations] = await Promise.all([listAgentReads(), listContinuations()]);
+      return { reads, continuations };
+    }
     const [agentReads, subSnapshot] = await Promise.all([
       reads.list(),
       subagentMarks.snapshot().catch(() => null),

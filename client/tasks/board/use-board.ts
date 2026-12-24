@@ -45,6 +45,7 @@ import {
   type BoardParams,
 } from "./params";
 import { BOARD_STRINGS, type BoardStrings } from "./strings";
+import { canArchiveCard } from "./card-moves";
 import { useBoardClock, useBoardVisible } from "./visibility";
 import { useTaskAvailability } from "../availability";
 import { useSearchHistory } from "./search-history";
@@ -135,16 +136,22 @@ export interface BoardController {
   stop: StopControl;
   read: ReadControl;
   /** Mark unread for a done task: its card, its menu and the details. */
-  unread: UnreadControl;
+  unread: Pick<UnreadControl, "pending" | "press">;
+  setContinuation(card: TaskCard, enabled: boolean): void;
   /** Unarchive for a task on its own host, shared by its card, menu and details. */
   unarchive: {
     availableOn(host?: TaskHost): boolean;
     pending(agentId: string, host?: TaskHost): boolean;
-    press(agentId: string, via?: TaskHost): void;
+    press(agentId: string, via?: TaskHost, onRestored?: (card: TaskCard) => void): void;
   };
   /** Archive for a done task: its card, its menu and the details. `via`: the host of the card pressed (the all-hosts board). */
   /** `pending`: for the task drawn, on its host (`card.host`); `press`: `via`, the host of the card pressed. */
-  archive: { pending(agentId: string, host: TaskHost | undefined): boolean; press(agentId: string, via?: TaskHost): void };
+  archive: {
+    pending(agentId: string, host: TaskHost | undefined): boolean;
+    press(agentId: string, via?: TaskHost): void;
+    busy: boolean;
+    archiveDone(cards: readonly TaskCard[]): Promise<void>;
+  };
   /** Archive / unarchive for a local provider subagent card (plugin-side mark). */
   subagentArchive: SubagentArchiveControl;
   callbacks: CardCallbacks;
@@ -256,6 +263,25 @@ export function restoredStops(
 
 function supportsFocusHost(navigation: PluginScreenProps["navigation"]) {
   return !!navigation && "supportsFocusHost" in navigation && navigation.supportsFocusHost === true;
+}
+
+function confirmArchiveDone(count: number, language: TasksLanguage): Promise<boolean> {
+  const zh = language === "zh";
+  const title = zh ? "确认批量归档" : "Confirm bulk archive";
+  const message = zh
+    ? `确定归档 ${count} 个已完成对话？\n仅包含当前筛选结果中已加载的对话。归档后可在「已归档」中恢复。`
+    : `Archive ${count} completed ${count === 1 ? "chat" : "chats"}?\nOnly loaded chats matching the current filters are included. You can restore them from Archived.`;
+  const confirmLabel = zh ? "确认归档" : "Archive";
+  const cancelLabel = zh ? "取消" : "Cancel";
+  if (Platform.OS === "web") {
+    return confirmDialog({ title, message, confirmLabel, cancelLabel, destructive: true });
+  }
+  return new Promise<boolean>(resolve => {
+    Alert.alert(title, message, [
+      { text: cancelLabel, style: "cancel", onPress: () => resolve(false) },
+      { text: confirmLabel, style: "destructive", onPress: () => resolve(true) },
+    ], { cancelable: true, onDismiss: () => resolve(false) });
+  });
 }
 
 function errorText(error: unknown): string {
@@ -371,7 +397,7 @@ export function useBoard(
   const laneOrder = boardLaneOrder(showArchived);
   // Closed, the board's data stays warm a while, so a quick reopen sends nothing.
   // After a reconnect the last cards stand in until the store is ready.
-  const visible = useBoardVisible(rootRef, compact);
+  const visible = useBoardVisible(rootRef, compact, props.params.openRequest ? null : props.host.id);
   // The board's own host left out by the host filter keeps its usual window: a search would make its store scan a history no card of which shows.
   const ownHidden = scopeOfHosts !== null && !scopeOfHosts.own;
   // So does another host the filter leaves out (`useAllHostsBoard`'s `offOptions`).
@@ -515,7 +541,8 @@ export function useBoard(
   // The board's own host also recovers workspace worktrees through its plugin server. Read back on that host.
   const ownTasks = useRef(ownAvailability.tasks);
   ownTasks.current = ownAvailability.tasks;
-  const verifyUnarchive = useCallback((agentId: string) => ownTasks.current.refreshParent(agentId), []);
+  const verifyUnarchive = useCallback((agentId: string, onRestored?: (card: TaskCard) => void) =>
+    ownTasks.current.refreshParent(agentId, onRestored), []);
   const unarchive = useUnarchiveControl({ available: stop.available, verify: verifyUnarchive, toast });
   const archive = useArchiveControl({ paseo: boardApi, toast });
   const titleUpdates = useTitleUpdateControl(paseo);
@@ -621,10 +648,10 @@ export function useBoard(
   // filter drops a host, while the screen still shows another host's cards. Written
   // before any layout effect of the commit runs.
   const ownStore = ownAvailability.tasks;
-  const acting = useRef({ paseo: boardApi, availability, fullConversationSearch, own: ownStore });
+  const acting = useRef({ hostId, paseo: boardApi, availability, lanes, fullConversationSearch, own: ownStore });
   useInsertionEffect(() => {
-    acting.current = { paseo: boardApi, availability, fullConversationSearch, own: ownStore };
-  }, [boardApi, availability, fullConversationSearch, ownStore]);
+    acting.current = { hostId, paseo: boardApi, availability, lanes, fullConversationSearch, own: ownStore };
+  }, [hostId, boardApi, availability, lanes, fullConversationSearch, ownStore]);
   const setFullConversationSearch = useCallback((on: boolean) => {
     setFullConversationSearchState(on);
     latest.current.toast.show(latest.current.strings.fullConversationToast(on));
@@ -649,21 +676,21 @@ export function useBoard(
   // `via`: the host of the card pressed, none for the board's own. A card the
   // board on screen no longer has on that host is not acted on, and asks
   // nothing of this plugin's server (`pressStillOnBoard`).
-  const write = useCallback((agentId: string, operation: TaskOperation, action: () => void, via: TaskHost | undefined) => {
+  const write = useCallback((agentId: string, operation: TaskOperation, action: () => void | Promise<boolean>, via: TaskHost | undefined, silent = false) => {
     // One check at a time per operation on a task, on its host: another host's task under the id has its own.
     const key = writeKey(operation, agentId, via);
     if (checkingWritesRef.current.has(key)) return;
     const current = acting.current;
     if (!pressStillOnBoard(current.availability.tasks, agentId, via)) return;
     setCheckingWrite(key, true);
-    void current.availability.check(agentId, operation, via).then((issue) => {
+    return current.availability.check(agentId, operation, via).then<boolean | void>((issue) => {
       // Judged again on the board on screen now: the task pressed, on its host, still there (another host's routing changing meanwhile does not matter).
       if (!mountedRef.current || !pressStillOnBoard(acting.current.availability.tasks, agentId, via)) return;
       if (issue) {
-        latest.current.toast.error(taskIssueText(issue, latest.current.language));
-        return;
+        if (!silent) latest.current.toast.error(taskIssueText(issue, latest.current.language));
+        return false;
       }
-      action();
+      return action();
     }).finally(() => {
       if (mountedRef.current) setCheckingWrite(key, false);
     });
@@ -866,9 +893,9 @@ export function useBoard(
   const readAvailable = read.available;
   const unarchiveAvailable = unarchive.available;
   const unarchiveAvailableOn = useCallback((host?: TaskHost) => host && !host.local ? host.online : unarchiveAvailable, [unarchiveAvailable]);
-  const pressUnarchive = useCallback((agentId: string, via?: TaskHost) => {
+  const pressUnarchive = useCallback((agentId: string, via?: TaskHost, onRestored?: (card: TaskCard) => void) => {
     if (!via || via.local) {
-      if (latest.current.unarchive.available) write(agentId, "unarchive", () => latest.current.unarchive.press(agentId), via);
+      if (latest.current.unarchive.available) write(agentId, "unarchive", () => latest.current.unarchive.press(agentId, undefined, onRestored), via);
       return;
     }
     const current = () => cardOnHost(acting.current.availability.tasks, agentId, via.id);
@@ -969,8 +996,16 @@ export function useBoard(
     pending: (agentId: string) => read.pending(agentId) || checkingWrites.has(writeKey("read", agentId)),
     press: pressRead,
   }), [read, pressRead, checkingWrites]);
+  const setContinuation = useCallback((card: TaskCard, enabled: boolean) => {
+    if (remoteCard(card)) return;
+    // 确认待查看会清除宿主关注，沿用标已读的可用性检查。其余拖动只写插件标记。
+    if (enabled && card.lane === "review") {
+      write(card.id, "read", () => latest.current.unread.setContinuation(card, true), card.host);
+      return;
+    }
+    latest.current.unread.setContinuation(card, enabled);
+  }, [write]);
   const guardedUnread = useMemo(() => ({
-    ...unread,
     pending: (key: string) => unread.pending(key) || parentReadProtects(key),
     press: (card: TaskCard) => { if (!remoteCard(card)) unread.press(card); },
   }), [unread, parentReadProtects, checkingWrites]);
@@ -984,8 +1019,50 @@ export function useBoard(
     pending: (agentId: string, host?: TaskHost) => unarchive.pending(agentId, hostKeyOf({ host })) || checkingWrites.has(writeKey("unarchive", agentId, host)),
     press: pressUnarchive,
   }), [unarchive, unarchiveAvailableOn, pressUnarchive, checkingWrites]);
+  const batchRunning = useRef(false);
+  const [archivingDone, setArchivingDone] = useState(false);
+  const archiveDone = useCallback(async (cards: readonly TaskCard[]) => {
+    if (batchRunning.current || !cards.length) return;
+    batchRunning.current = true;
+    let archived = 0;
+    // 固定点击时已加载、筛选后的名单；每次请求前后再核对主机和列，避免归档期间的新消息被一起处理。
+    const targets = new Map(cards.map(card => [taskKey(card), card]));
+    try {
+      // 弹窗期间锁住重复点击，只有明确确认后才显示归档进度并发送请求。
+      const confirmed = await confirmArchiveDone(targets.size, latest.current.language);
+      if (!confirmed || !mountedRef.current) return;
+      setArchivingDone(true);
+      for (const [key, card] of targets) {
+        if (!mountedRef.current) return;
+        const owner = pressedOwner(card.id, card.host);
+        const stillDone = () => acting.current.hostId === hostId && acting.current.lanes.done.cards.some(item =>
+          taskKey(item) === key && item.timing.updatedAt === card.timing.updatedAt && canArchiveCard(item));
+        if (!owner || !stillDone()) continue;
+        try {
+          const ok = await write(card.id, "archive", () => {
+            if (!stillDone() || owner !== pressedOwner(card.id, card.host)) return;
+            return archive.archiveOne(card.id, owner);
+          }, card.host, true);
+          if (ok) archived++;
+        } catch {
+          // 单个主机检查失败不影响后面的任务，最后统一报告未归档数量。
+        }
+      }
+      if (!mountedRef.current) return;
+      const remaining = targets.size - archived;
+      const zh = latest.current.language === "zh";
+      if (remaining) latest.current.toast.error(zh ? `已归档 ${archived} 个对话，${remaining} 个未归档` : `Archived ${archived} chats; ${remaining} not archived`);
+      else latest.current.toast.show(zh ? `已归档 ${archived} 个对话` : `Archived ${archived} chats`);
+    } catch (error) {
+      if (mountedRef.current) latest.current.toast.error(errorText(error));
+    } finally {
+      batchRunning.current = false;
+      if (mountedRef.current) setArchivingDone(false);
+    }
+  }, [archive, hostId, pressedOwner, write]);
   const guardedArchive = useMemo(() => ({
-    ...archive,
+    busy: archivingDone,
+    archiveDone,
     // The task drawn, on its host and its daemon (the card being drawn names them): another host's check or archive under way is not its.
     pending: (agentId: string, host: TaskHost | undefined) => {
       const owner = remoteCard({ host }) ? cardApi(acting.current.paseo, { id: agentId, host }) : cardApi(acting.current.paseo, undefined);
@@ -995,7 +1072,7 @@ export function useBoard(
       const owner = pressedOwner(agentId, via);
       if (owner) write(agentId, "archive", () => archive.press(agentId, undefined, owner, () => pressStillOnBoard(acting.current.availability.tasks, agentId, via)), via);
     },
-  }), [archive, write, checkingWrites]);
+  }), [archive, write, checkingWrites, archivingDone, archiveDone, pressedOwner]);
 
   const board = {
     hostId,
@@ -1042,6 +1119,7 @@ export function useBoard(
     stop,
     read: guardedRead,
     unread: guardedUnread,
+    setContinuation,
     unarchive: guardedUnarchive,
     archive: guardedArchive,
     subagentArchive: guardedSubagentArchive,

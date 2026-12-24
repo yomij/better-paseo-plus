@@ -124,6 +124,19 @@ export const tasksReadRpc = defineRpc({
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
 });
 
+// 手动等待下一条消息不是权限请求，也不是未读。携带拖动时的轮次，避免覆盖刚发出的消息。
+export const tasksContinuationRpc = defineRpc({
+  name: "tasks.continuation",
+  input: z.object({
+    agentId: z.string().min(1).max(256),
+    action: z.enum(["set", "read-and-set", "clear"]),
+    lastUserMessageAt: z.string().nullable(),
+  }),
+  output: tasksReadRpc.output,
+});
+
+const continuations = z.array(z.object({ agentId: z.string(), markedAt: z.string() }));
+
 /**
  * The agents marked read through `tasks.read`, with when. A failure the board
  * reads from elsewhere (a turn that ended on an error, a failed provider
@@ -135,7 +148,10 @@ export const tasksReadRpc = defineRpc({
 export const tasksReadsRpc = defineRpc({
   name: "tasks.reads",
   input: z.object({ agentOnly: z.boolean().optional() }),
-  output: z.object({ reads: z.array(z.object({ agentId: z.string(), readAt: z.string(), failureKeys: z.array(z.string()).optional() })) }),
+  output: z.object({
+    reads: z.array(z.object({ agentId: z.string(), readAt: z.string(), failureKeys: z.array(z.string()).optional() })),
+    continuations: continuations.optional(),
+  }),
 });
 
 /**
@@ -250,6 +266,7 @@ export const tasksSyncRpc = defineRpc({
   input: z.object({ originsSince: z.string().optional() }),
   output: z.object({
     reads: tasksReadsRpc.output.shape.reads.nullable(),
+    continuations: continuations.nullable().optional(),
     unreads: tasksUnreadsRpc.output.shape.unreads.nullable(),
     origins: tasksParentOriginsRpc.output.nullable(),
   }),
@@ -285,6 +302,12 @@ export const tasksUnarchiveRpc = defineRpc({
   name: "tasks.unarchive",
   input: z.object({ agentId: z.string().min(1) }),
   output: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+});
+
+export const tasksDeleteEmptyRpc = defineRpc({
+  name: "tasks.delete-empty",
+  input: z.object({ agentId: z.string().min(1) }),
+  output: z.object({ deleted: z.boolean() }),
 });
 
 /** Updates the agent's persisted title through the host daemon; PaseoApi has no agent metadata setter. */

@@ -10,7 +10,7 @@ export const updateCheckRpc = defineRpc({
     z.object({ state: z.literal("failed") }),
     z.object({ state: z.literal("local") }),
     z.object({ state: z.literal("unsupported") }),
-    z.object({ state: z.literal("done"), source: z.enum(["registry", "git"]), current: z.string(), latest: z.string(), matches: z.boolean(), checkedAt: z.number(), versions: z.discriminatedUnion("status", [
+    z.object({ state: z.literal("done"), source: z.enum(["registry", "git", "plus"]), directory: z.string().optional(), current: z.string(), latest: z.string(), matches: z.boolean(), checkedAt: z.number(), versions: z.discriminatedUnion("status", [
       z.object({ status: z.literal("available"), current: z.string().nullable(), latest: z.string().nullable(), currentBuild: z.number().nullable(), latestBuild: z.number().nullable() }),
       z.object({ status: z.literal("unavailable") }),
     ]), notes: z.discriminatedUnion("status", [

@@ -1,6 +1,6 @@
 {
-  "id": "better-paseo",
-  "name": "Better Paseo",
+  "id": "better-paseo-plus",
+  "name": "Better Paseo Plus",
   "description": "Every agent on one board across your phone, pad, and desktop, with a clearer, faster chat timeline.",
   "icon": "assets/icon.png",
   "media": [
@@ -13,7 +13,7 @@
     "https://github.com/RoundRedDot/better-paseo/releases/download/media-assets/promo-v18-timeline-web.png"
   ],
   "requirements": {
-    "paseo": ">=0.17.0"
+    "paseo": ">=0.22.3"
   },
   "build": [
     [

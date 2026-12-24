@@ -193,6 +193,7 @@ export interface TaskParentRef {
 
 export interface TaskChild {
   id: string;
+  awaitingNextMessage?: boolean;
   title: string;
   status: StatusKind;
   /**
@@ -231,6 +232,10 @@ export interface TaskCard {
   id: string;
   /** A new agent created by a Paseo schedule. */
   scheduled?: boolean;
+  /** 空对话和审批共用待输入列，但没有需要处理的权限请求。 */
+  awaitingFirstMessage?: boolean;
+  /** 用户手动安排的下一次输入，不是正在等待审批的回合。 */
+  awaitingNextMessage?: boolean;
   /** The agent's title, else a fallback such as the first prompt line or "Untitled". */
   title: string;
   lane: LaneId;
@@ -460,10 +465,10 @@ export function opensInPaseo(card: { archived?: "agent" | "workspace"; subagent?
   return card.archived !== "agent" || Boolean(card.subagent);
 }
 
-/** A finished task (or local provider subagent) can be archived from review or done. */
-export function archivable(card: Pick<TaskCard, "lane" | "archived" | "subagent" | "host">): boolean {
+/** 手动待继续的会话也已结束，可以归档；真正等待用户响应的回合不能归档。 */
+export function archivable(card: Pick<TaskCard, "lane" | "archived" | "subagent" | "host" | "awaitingNextMessage">): boolean {
   if (card.subagent && remoteCard(card)) return false;
-  return !card.archived && (card.lane === "review" || card.lane === "done");
+  return !card.archived && (card.lane === "review" || card.lane === "done" || card.awaitingNextMessage === true);
 }
 
 

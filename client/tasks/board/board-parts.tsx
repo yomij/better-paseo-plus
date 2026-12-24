@@ -109,6 +109,7 @@ export function WindowSegments(props: {
 /** A row of choices, one picked: the done window's segments, and the lane width's in the filter sheet. */
 export function Segments<T extends string>(props: {
   items: readonly T[];
+  disabled?: boolean;
   label(item: T): string;
   value: T;
   onChange(value: T): void;
@@ -148,6 +149,7 @@ export function Segments<T extends string>(props: {
           <HoverPressable hoverTheme={props.theme}
             key={window}
             accessibilityRole="radio"
+            disabled={props.disabled}
             accessibilityState={{ selected: on }}
             accessibilityLabel={mark ? props.label(window) : undefined}
             {...tipProps(mark ? props.label(window) : undefined)}
@@ -580,6 +582,18 @@ const CardCellView = memo(function CardCellView(props: CardCellViewProps) {
   const [overlay, setOverlay] = useState(false);
   const raiseCell = useContext(RaiseCell);
   const cellKey = cardMotionKey;
+  const draggable = Platform.OS === "web" && !props.compact && !props.copy && !card.subagent
+    && (card.lane === "review" || card.lane === "done" || card.archived === "agent" || card.awaitingNextMessage === true);
+  useEffect(() => {
+    const node = nodeRef.current as unknown as HTMLElement | null;
+    if (!draggable || !node?.dataset) return;
+    node.draggable = true;
+    node.dataset.boardCard = cellKey;
+    return () => {
+      node.draggable = false;
+      delete node.dataset.boardCard;
+    };
+  }, [cellKey, draggable]);
   const onOverlayChange = useCallback((open: boolean) => {
     setOverlay(open);
     raiseCell?.(cellKey, open);

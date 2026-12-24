@@ -7,7 +7,7 @@ import { TimelineTranslationSettings } from "./translation/settings";
 import { clearTranslationSettingsTarget, translationSettingsTarget } from "./translation/navigation";
 import { useAgentUpdates } from "./agent-updates";
 import { recordPluginUpdate, useKnownPluginUpdate } from "./tasks/board/update-indicator";
-import { openTerminalRpc, updateCommand } from "../shared/open-terminal";
+import { openTerminalRpc, plusCommand, updateCommand } from "../shared/open-terminal";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type ViewStyle } from "react-native";
 import { copyText, Icon, TextInput } from "@getpaseo/plugin/client/ui";
@@ -658,8 +658,8 @@ function VersionResult({ state, look, language, updateAvailable }: {
   const labelStyle = [settingsTextStyle(tokens, -1), { color: tokens.foregroundMuted, fontFamily: tokens.fontUi }];
   return <View style={{ gap: space.sm, marginTop: space.xs }}>
     <View style={styles.versionLines}>{[
-      { label: t.versionInstalled, version: state.versions.status === "available" ? state.versions.current : null, revision: state.current },
-      { label: t.versionDirectory, version: state.versions.status === "available" ? state.versions.latest : null, revision: state.latest },
+      { label: state.source === "plus" ? t.versionPlusBase : t.versionInstalled, version: state.versions.status === "available" ? state.versions.current : null, revision: state.current },
+      { label: state.source === "plus" ? t.versionPlusLatest : t.versionDirectory, version: state.versions.status === "available" ? state.versions.latest : null, revision: state.latest },
     ].map((entry) => <View key={entry.label} style={styles.versionLine}>
       <Text style={labelStyle}>{entry.label}</Text>
       <View style={{ flexShrink: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", columnGap: space.sm, alignItems: "baseline" }}>
@@ -773,12 +773,15 @@ function AgentVersionSection({ look, agents, host }: { look: PageLook; agents: R
 function VersionSection({ look, language, version, performanceLog, autoUpdateCheck, native, agents, host, knownUpdate }: { look: PageLook; language: "en" | "zh"; version: ReturnType<typeof useVersionCheck>; performanceLog: boolean; autoUpdateCheck: boolean; native: boolean; agents: ReturnType<typeof useAgentUpdates>; host: PluginSurfaceProps["host"]; knownUpdate: boolean }) {
   const { state, run } = version;
   const { copied, copy } = useCopy();
+  const rollback = useCopy();
   const openTerminal = useRpc(openTerminalRpc);
   const [terminalStatus, setTerminalStatus] = useState<"idle" | "opening" | "opened" | "unsupported" | "failed" | "copyFailed">("idle");
   const t = look.t;
   const updateAvailable = knownUpdate;
-  const orderUnknown = state.state === "done" && !state.matches && (state.versions.status === "unavailable" || state.versions.current === null || state.versions.latest === null || state.versions.currentBuild === null || state.versions.latestBuild === null);
-  const command = state.state === "done" ? updateCommand() : "";
+  const directory = state.state === "done" && state.source === "plus" ? state.directory : undefined;
+  const orderUnknown = state.state === "done" && state.source !== "plus" && !state.matches && (state.versions.status === "unavailable" || state.versions.current === null || state.versions.latest === null || state.versions.currentBuild === null || state.versions.latestBuild === null);
+  const command = state.state !== "done" ? "" : state.source !== "plus" ? updateCommand()
+    : directory && updateAvailable ? plusCommand(directory, state.latest) : "";
   async function goToUpdate() {
     if (state.state !== "done") return;
     setTerminalStatus("opening");
@@ -799,12 +802,14 @@ function VersionSection({ look, language, version, performanceLog, autoUpdateChe
       control={<Toggle value={autoUpdateCheck} onChange={(autoUpdateCheck) => updateEnhancerPreferences({ autoUpdateCheck })} label={t.versionAutoCheck} look={look} />} />
     <SettingRow title={t.versionInfo} description={description} look={look}
       control={<PlainButton label={state.state === "checking" || state.state === "starting" ? t.versionChecking : t.versionCheck} updateBadge={updateAvailable} disabled={state.state === "checking" || state.state === "starting"} loading={state.state === "checking" || state.state === "starting"} onPress={() => { void run(); }} look={look} />} />
+    {directory ? <SettingRow title={t.versionPlusRollback} description={t.versionPlusRollbackHint} look={look}
+      control={<PlainButton label={rollback.copied ? t.versionCommandCopied : t.versionCopyRollback} onPress={() => { void rollback.copy(plusCommand(directory)); }} look={look} />} /> : null}
     <SettingRow title={t.performanceLog} description={t.performanceLogDescription} look={look}
       control={<Toggle value={performanceLog} onChange={(performanceLog) => updateEnhancerPreferences({ performanceLog })} label={t.performanceLog} look={look} />} />
   </Section>
-  {(updateAvailable || orderUnknown) && state.state === "done" ? <Section title={orderUnknown ? t.versionMarketCommand : t.versionUpdateCommand} look={look}>
+  {command && (updateAvailable || orderUnknown) && state.state === "done" ? <Section title={orderUnknown ? t.versionMarketCommand : t.versionUpdateCommand} look={look}>
       <View style={{ paddingHorizontal: space.lg, paddingVertical: look.compact ? 11 : 14, gap: space.sm }}>
-        <Text style={[styles.rowNote, settingsTextStyle(look.tokens, -1), { color: look.tokens.foregroundMuted, fontFamily: look.tokens.fontUi }]}>{orderUnknown ? t.versionMarketCommandHint : t.versionCommandHint}</Text>
+        <Text style={[styles.rowNote, settingsTextStyle(look.tokens, -1), { color: look.tokens.foregroundMuted, fontFamily: look.tokens.fontUi }]}>{directory ? t.versionPlusHint : orderUnknown ? t.versionMarketCommandHint : t.versionCommandHint}</Text>
         {orderUnknown ? <Text style={[styles.rowNote, settingsTextStyle(look.tokens, -1), { color: look.tokens.foregroundMuted, fontFamily: look.tokens.fontUi }]}>{t.versionCommandHint}</Text> : null}
         <CommandBand tokens={look.tokens} style={{ borderLeftWidth: 0, borderRadius: radiusV2.block }}>
           <SelectableText {...selectionCodeText} style={{ fontFamily: look.tokens.fontMono, fontSize: look.tokens.typography.mono.size, lineHeight: look.tokens.typography.mono.lineHeight, color: look.tokens.row.outputText, backgroundColor: "transparent" }}>
@@ -812,7 +817,7 @@ function VersionSection({ look, language, version, performanceLog, autoUpdateChe
           </SelectableText>
         </CommandBand>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-          <PlainButton label={t.versionWorkspaceTerminal} disabled onPress={() => {}} look={look} />
+          {!directory ? <PlainButton label={t.versionWorkspaceTerminal} disabled onPress={() => {}} look={look} /> : null}
           <PlainButton label={copied ? t.versionCommandCopied : orderUnknown ? t.versionCopyMarketCommand : t.versionCopyCommand} onPress={() => { void copy(command); }} look={look} />
           {!native && !orderUnknown ? <PlainButton label={t.versionOpenTerminal} disabled={terminalStatus === "opening"} loading={terminalStatus === "opening"} onPress={() => { void goToUpdate(); }} look={look} /> : null}
         </View>

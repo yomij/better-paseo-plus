@@ -38,7 +38,7 @@ export function startTasksData(client: PluginClientContext): () => void {
   // Cards marked read from a board, failures included: the server keeps the marks.
   // Modern clients read provider subagent marks via `tasks.subagent-marks`, so pass `agentOnly: true`
   // to keep regular task mark reads completely independent of provider mark storage.
-  setReadMarksLoader(() => client.rpc(tasksReadsRpc, { agentOnly: true }).then((result) => result.reads));
+  setReadMarksLoader(() => client.rpc(tasksReadsRpc, { agentOnly: true }));
   // Cards marked unread from a board: the server keeps the marks, and a done card moves back to review.
   setUnreadMarksLoader(() => client.rpc(tasksUnreadsRpc, { agentOnly: true }).then((result) => result.unreads));
 

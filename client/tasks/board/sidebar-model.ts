@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import { LANES, LANE_SIZES } from "./navigation";
 import { TABLET_SHEET } from "../../ui/tokens/sheet";
 import { deviceSidebarSource, LEGACY_SIDEBAR_KEY } from "../device-settings";
 
@@ -14,7 +15,7 @@ export const SIDEBAR = {
   /** The width it opens at, and where a double click on its edge puts it back. */
   width: 380,
   min: 260,
-  max: 800,
+  legacyMax: 800,
   /** Between the lanes and the sidebar, and its margin at the board's right. */
   gap: 12,
   /** Inline from this board width; floating below `floatBelow`; between the two it keeps its mode. */
@@ -23,7 +24,8 @@ export const SIDEBAR = {
   /** Floating from this width; a bottom sheet below `sheetBelow`; between the two it keeps its mode. */
   floatFrom: 784,
   sheetBelow: 760,
-  /** What an inline sidebar leaves the lanes at least: two lanes at their scroll width and the edges. */
+  // 桌面分栏至少留一整列和两侧边距，切换列宽时无需重新挪动分隔线。
+  desktopLanesMin: LANE_SIZES.wide.max + 2 * LANES.edge,
   lanesMin: 612,
   /** At most this many cards to go back through. */
   history: 20,
@@ -78,12 +80,21 @@ export function sheetRelease(detent: SheetDetent, dy: number, vy: number): Sheet
 /** The sidebar's width: the user's, made narrower (down to the minimum) when an inline one would squeeze the lanes. */
 export function sidebarWidth(boardWidth: number, preferred: number, mode: SidebarMode, min: number = SIDEBAR.min): number {
   const wanted = clampWidth(preferred, min);
+  if (Platform.OS === "web") {
+    const available = boardWidth - SIDEBAR.gap - SIDEBAR.desktopLanesMin;
+    // 窄窗口用浮层而不是分栏，保留原本可拖到的宽度，避免升级后浮层反而变窄。
+    const floatingLimit = Math.min(SIDEBAR.legacyMax, boardWidth - 2 * SIDEBAR.gap);
+    const limit = mode === "floating" ? Math.max(available, floatingLimit) : available;
+    return Math.max(min, Math.min(wanted, limit));
+  }
   if (mode === "floating") return Math.min(wanted, Math.max(min, boardWidth - 2 * SIDEBAR.gap));
   return Math.max(min, Math.min(wanted, boardWidth - SIDEBAR.gap - SIDEBAR.lanesMin));
 }
 
 export function clampWidth(width: number, min: number = SIDEBAR.min): number {
-  return Math.round(Math.max(min, Math.min(SIDEBAR.max, width)));
+  // 桌面只在实际布局时按窗口限宽，窗口缩小不应覆盖之前保存的宽度。
+  const wanted = Platform.OS === "web" ? width : Math.min(SIDEBAR.legacyMax, width);
+  return Math.round(Math.max(min, wanted));
 }
 
 /** Which card the sidebar shows, and the cards to go back to. */

@@ -1203,6 +1203,14 @@ function TaskCardViewImpl(given: TaskCardViewProps) {
   // Pills ------------------------------------------------------------------
   const pill = { tokens, compact, language, searchQuery: query };
   const pills: ReactNode[] = [];
+  if (card.awaitingFirstMessage) {
+    pills.push(<Pill key="first-message" {...pill} testID="pill-first-message" label={strings.awaitingFirstMessage}
+      tint={tokens.warning} color={tokens.warning} />);
+  }
+  if (card.awaitingNextMessage) {
+    pills.push(<Pill key="next-message" {...pill} testID="pill-next-message" label={strings.awaitingNextMessage}
+      tint={tokens.warning} color={tokens.warning} />);
+  }
   // Model and thinking in one item, in the brand's borderless status-pill colours:
   // the mark and the model, a middle dot, then the Brain icon and the thinking level. With the model
   // pill off the thinking level keeps a neutral pill of its own.
