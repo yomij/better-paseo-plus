@@ -42,6 +42,9 @@ function installBridge() {
       case "hide":
         window.launcherHide();
         return { ok: true };
+      case "open":
+        window.launcherHide();
+        return { ok: true };
       default: throw Error("未知消息：" + request.op);
     }
   } } } };
@@ -248,4 +251,10 @@ test("启动中快速收起再唤起共用一次请求，失败重试保留草�
   assert.ok(await page.isEnabled("#send"));
   assert.equal(await page.inputValue("#prompt"), "等服务就绪再发");
   assert.deepEqual(await sent(page), []);
+});
+
+test("点击底部 Paseo 按钮发送 open 指令打开桌面版查看进度", async (t) => {
+  const page = await openPanel(t);
+  await page.click("#open-paseo");
+  await page.waitForFunction(() => window.calls.at(-1).op === "open");
 });

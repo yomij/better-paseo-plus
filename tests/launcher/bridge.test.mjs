@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkEndpoint, daemonEnvironment, resolveEndpoint } from "../../launcher/bridge/local-client.mjs";
 import { execute, parseRequest } from "../../launcher/bridge/requests.mjs";
+import { createAttentionDeduper, formatAttentionEvent, watchAttention } from "../../launcher/bridge/watcher.mjs";
 
 const first = { id: "w", workspaceDirectory: "/fixture", projectDisplayName: "项目", name: "主目录" };
 const agent = { id: "a", workspaceId: first.id, title: "会话", status: "running", provider: "p" };
@@ -273,4 +274,92 @@ test("启动失败提示重试，不重复启动；与桌面版并发时重新�
     return sequence.shift();
   };
   assert.equal(await resolveEndpoint("list", true, racing), running.ownerEndpoint);
+});
+
+test("后台通知事件格式化：仅保留可通知的完成/审批/报错，过滤非法 ID 并去重", () => {
+  assert.equal(formatAttentionEvent({ agentId: "a1", reason: "finished", shouldNotify: false }), null);
+  assert.equal(formatAttentionEvent({ agentId: "a1", reason: "unknown", shouldNotify: true }), null);
+  assert.equal(formatAttentionEvent({ agentId: "../bad", reason: "permission", shouldNotify: true }), null);
+
+  const permission = formatAttentionEvent({
+    agentId: "agent_1",
+    reason: "permission",
+    timestamp: "2026-12-24T11:30:00Z",
+    shouldNotify: true,
+    notification: {
+      title: "快捷打开对话框",
+      body: "需要允许运行 shell 命令",
+      data: { serverId: "srv_abc123", agentId: "agent_1", reason: "permission" },
+    },
+  });
+  assert.deepEqual(permission, {
+    type: "attention",
+    reason: "permission",
+    agentId: "agent_1",
+    serverId: "srv_abc123",
+    title: "Paseo 需要审批权限",
+    subtitle: "快捷打开对话框",
+    body: "需要允许运行 shell 命令",
+    timestamp: "2026-12-24T11:30:00Z",
+  });
+
+  const fallback = formatAttentionEvent({ agentId: "agent_2", reason: "finished", shouldNotify: true }, "srv_local");
+  assert.equal(fallback.title, "Paseo 任务已完成");
+  assert.equal(fallback.serverId, "srv_local");
+  assert.match(fallback.body, /打开 Paseo/);
+
+  const accept = createAttentionDeduper(2);
+  assert.equal(accept(permission), true);
+  assert.equal(accept(permission), false);
+  assert.equal(accept(fallback), true);
+});
+
+test("后台监听订阅 agent_attention_required 并在断连/中止时干净释放", async () => {
+  const emitted = [];
+  let attentionHandler;
+  let statusHandler;
+  let released = false;
+  let closed = false;
+  const controller = new AbortController();
+
+  const watcher = await watchAttention({
+    signal: controller.signal,
+    probeEndpoint: async () => "/fixture/socket",
+    connectClient: async () => ({
+      getLastServerInfoMessage: () => ({ serverId: "srv_test" }),
+      onAgentAttentionRequired(handler) {
+        attentionHandler = handler;
+        return () => {};
+      },
+      subscribeConnectionStatus(handler) {
+        statusHandler = handler;
+        return () => {};
+      },
+      observeEvents(events, options) {
+        assert.deepEqual(events, ["agent_attention_required"]);
+        assert.deepEqual(options, { notifications: true });
+        return {
+          ready: Promise.resolve({}),
+          release: async () => { released = true; },
+        };
+      },
+      close: async () => { closed = true; },
+    }),
+    writeLine: (line) => emitted.push(line),
+    sleep: async () => {},
+  });
+
+  for (let i = 0; i < 20 && !attentionHandler; i++) await new Promise((r) => setTimeout(r, 5));
+  attentionHandler({ agentId: "a1", reason: "finished", timestamp: "t1", shouldNotify: true });
+  attentionHandler({ agentId: "a1", reason: "finished", timestamp: "t1", shouldNotify: true });
+  attentionHandler({ agentId: "a2", reason: "error", timestamp: "t2", shouldNotify: false });
+  controller.abort();
+  statusHandler?.({ status: "disconnected" });
+  await watcher.done;
+
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].agentId, "a1");
+  assert.equal(emitted[0].serverId, "srv_test");
+  assert.equal(released, true);
+  assert.equal(closed, true);
 });

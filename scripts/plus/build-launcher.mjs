@@ -11,7 +11,7 @@ const name = "Better Paseo Launcher.app";
 const app = resolve("dist", name);
 const run = (bin, args) => execFileSync(bin, args, { stdio: "inherit" });
 const swift = ["-swift-version", "5", "-target", (process.arch === "arm64" ? "arm64" : "x86_64") + "-apple-macosx13.0"];
-const sources = ["OptionGesture", "LoginItem", "Panel", "Bridge", "main"].map((name) => "launcher/macos/" + name + ".swift");
+const sources = ["OptionGesture", "LoginItem", "Notifications", "Panel", "Bridge", "main"].map((name) => "launcher/macos/" + name + ".swift");
 const verify = (path) => run("/usr/bin/codesign", ["--verify", "--strict", path]);
 
 // 独立的本机应用，不把 Node、工作区、设置或 Launcher 打进 Plus 插件。

@@ -122,10 +122,18 @@ private enum LocalBridge {
             launcher?.dismiss()
             return replyHandler(["ok": true], nil)
         }
+        if op == "open" {
+            guard !smoke else { return replyHandler(["ok": true], nil) }
+            launcher?.openPaseo()
+            return replyHandler(["ok": true], nil)
+        }
         guard ["list", "catalog", "suggest", "send"].contains(op),
               op != "send" || (!smoke && visible && web.window?.isKeyWindow == true),
               let input = try? JSONSerialization.data(withJSONObject: request) else {
             return replyHandler(nil, "请在面板中操作")
+        }
+        if op == "send" {
+            TaskNotifier.shared.onUserActivity(requestPermission: true)
         }
         // 只有实际唤起面板和点击「重试」时的工作区读取可以按需启动服务。
         // 隐藏预加载、只读冒烟检查、补全和发送均不能触发启动，更不自动重发消息。
@@ -133,7 +141,12 @@ private enum LocalBridge {
         let timeout: Double = ensureLocal ? 45 : (op == "send" ? 65 : 20)
         queue.addOperation {
             let result = LocalBridge.run(input, timeout: timeout, ensureLocal: ensureLocal)
-            DispatchQueue.main.async { replyHandler(result, nil) }
+            DispatchQueue.main.async {
+                if op == "list", result["ok"] as? Bool == true {
+                    TaskNotifier.shared.onUserActivity(requestPermission: false)
+                }
+                replyHandler(result, nil)
+            }
         }
     }
 

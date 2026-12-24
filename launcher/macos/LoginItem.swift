@@ -12,14 +12,17 @@ import ServiceManagement
         item.target = self
         item.action = #selector(toggle)
         menu.addItem(item)
-        menu.delegate = self
-        menuWillOpen(menu)
+        refreshMenuItem()
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
+    func refreshMenuItem() {
         let status = service.status
         item.title = status == .requiresApproval ? "登录时自动启动（前往系统允许）…" : "登录时自动启动"
         item.state = status == .enabled ? .on : (status == .requiresApproval ? .mixed : .off)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshMenuItem()
     }
 
     private func setEnabled(_ enabled: Bool) throws {

@@ -31,12 +31,13 @@ import AppKit
     }
 }
 
-@MainActor final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+@MainActor final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private static let panelWidth: CGFloat = 656
     private static let panelHeight: CGFloat = 304
 
     private let panel: ComposerPanel
     private let content: NSView
+    private let smoke: Bool
     private let onShow: () -> Void
     private let onHide: () -> Void
     private var menuItem: NSStatusItem?
@@ -46,8 +47,9 @@ import AppKit
     private var shown = false
     private var shortcutEnabled = true
 
-    init(content: NSView, onShow: @escaping () -> Void, onHide: @escaping () -> Void) {
+    init(content: NSView, smoke: Bool, onShow: @escaping () -> Void, onHide: @escaping () -> Void) {
         self.content = content
+        self.smoke = smoke
         self.onShow = onShow
         self.onHide = onHide
         let rect = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight)
@@ -120,13 +122,17 @@ import AppKit
             item.button?.title = "⌥"
         }
         let menu = NSMenu()
+        menu.delegate = self
         func add(_ title: String, _ action: Selector) -> NSMenuItem {
             let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             entry.target = self
             return entry
         }
         _ = add("新建 Paseo 对话", #selector(present))
+        _ = add("打开 Paseo", #selector(openPaseo))
+        menu.addItem(.separator())
         add("双击 Option 唤起", #selector(toggleShortcut(_:))).state = .on
+        TaskNotifier.shared.attach(to: menu)
         LoginItem.shared.attach(to: menu)
         menu.addItem(.separator())
         _ = add("快捷键无响应？打开「辅助功能」…", #selector(openAccessibility))
@@ -134,14 +140,21 @@ import AppKit
         item.menu = menu
         menuItem = item
 
+        TaskNotifier.shared.configure(smoke: smoke)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(resetGesture), name: NSWorkspace.didActivateApplicationNotification, object: nil
         )
         startMonitoring()
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        TaskNotifier.shared.refreshMenuItem()
+        LoginItem.shared.refreshMenuItem()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         stopMonitoring()
+        TaskNotifier.shared.stop()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         if let menuItem { NSStatusBar.system.removeStatusItem(menuItem) }
     }
@@ -176,6 +189,7 @@ import AppKit
                 panel.animator().alphaValue = 1
             }
         }
+        TaskNotifier.shared.onUserActivity(requestPermission: false)
         onShow()
     }
 
@@ -190,6 +204,11 @@ import AppKit
 
     func windowDidResignKey(_ notification: Notification) {
         dismiss()
+    }
+
+    @objc func openPaseo() {
+        dismiss()
+        PaseoAppLauncher.open()
     }
 
     // 登录时不弹授权对话框。用户可手动打开辅助功能设置，或改用菜单栏入口。

@@ -1,5 +1,6 @@
 import { runLocal } from "./local-client.mjs";
 import { LauncherError, parseRequest } from "./requests.mjs";
+import { runWatcher } from "./watcher.mjs";
 
 async function main() {
   // 一次启动只处理一个 JSON。六张 10 MiB 图片编码后约 80 MiB，留出文字及协议开销。
@@ -18,7 +19,11 @@ function respond(result) {
   process.stdout.write(JSON.stringify(result) + "\n");
 }
 
-main().then(
-  (value) => respond({ ok: true, value }),
-  (error) => respond({ ok: false, error: error instanceof LauncherError ? error.message : "悬浮窗请求格式不正确。" }),
-);
+if (process.argv[2] === "--watch") {
+  runWatcher().catch(() => process.exit(0));
+} else {
+  main().then(
+    (value) => respond({ ok: true, value }),
+    (error) => respond({ ok: false, error: error instanceof LauncherError ? error.message : "悬浮窗请求格式不正确。" }),
+  );
+}

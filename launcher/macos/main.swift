@@ -15,7 +15,7 @@ struct Launcher {
             exit(1)
         }
         let host = ComposerHost(entry: entry, smoke: smoke)
-        let launcher = LauncherDelegate(content: host.web,
+        let launcher = LauncherDelegate(content: host.web, smoke: smoke,
             onShow: { host.setVisible(true) }, onHide: { host.setVisible(false) })
         host.launcher = launcher
         app.delegate = launcher

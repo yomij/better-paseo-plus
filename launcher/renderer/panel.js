@@ -459,6 +459,7 @@ async function send() {
 }
 
 $("send").onclick = send;
+$("open-paseo").onclick = () => rpc({ op: "open" });
 $("close").onclick = () => rpc({ op: "hide" });
 $("retry").onclick = () => { refresh(); input.focus(); };
 document.addEventListener("keydown", (event) => {
