@@ -41,10 +41,19 @@ async function compile() {
     outfile: join(resources, "bridge.cjs"),
   });
   run("/usr/bin/swiftc", [...swift, "-parse-as-library", "-O", ...sources, "-o", join(mac, "Launcher")]);
+  const iconset = resolve("dist", "AppIcon.iconset");
+  rmSync(iconset, { force: true, recursive: true });
+  try {
+    run("/usr/bin/swift", ["scripts/plus/make-launcher-icon.swift", "assets/launcher-icon.png", iconset]);
+    run("/usr/bin/iconutil", ["-c", "icns", iconset, "-o", join(resources, "AppIcon.icns")]);
+  } finally {
+    rmSync(iconset, { force: true, recursive: true });
+  }
   const plist = join(contents, "Info.plist");
   writeFileSync(plist, JSON.stringify({
     CFBundleDisplayName: "Better Paseo Launcher", CFBundleName: "Better Paseo Launcher",
     CFBundleIdentifier: "local.better-paseo.plus.launcher", CFBundleExecutable: "Launcher",
+    CFBundleIconFile: "AppIcon",
     CFBundlePackageType: "APPL", CFBundleShortVersionString: "1.2", CFBundleVersion: "3",
     LSMinimumSystemVersion: "13.0", LSUIElement: true, NSHighResolutionCapable: true,
   }));

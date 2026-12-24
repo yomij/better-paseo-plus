@@ -235,10 +235,13 @@ test("登录启动不依赖 shell：只传 HOME 和固定 PATH，覆盖 nvm/volt
     `${fakeHome}/Applications/Paseo.app/Contents/Resources/bin/paseo`,
   );
 
-  // 已构建 App 的 Info.plist 严禁写死编译机 Node 或用户目录路径。
+  // 已构建 App 的 Info.plist 严禁写死编译机 Node 或用户目录路径，并包含图标声明。
   const plist = readFileSync(new URL("../../dist/Better Paseo Launcher.app/Contents/Info.plist", import.meta.url), "utf8");
   assert.equal(plist.includes("LauncherNode"), false);
   assert.equal(plist.includes("/Users/"), false);
+  assert.equal(plist.includes("AppIcon"), true);
+  const icns = readFileSync(new URL("../../dist/Better Paseo Launcher.app/Contents/Resources/AppIcon.icns", import.meta.url));
+  assert.equal(icns.subarray(0, 4).toString("ascii"), "icns");
 });
 
 const stopped = { localDaemon: "stopped", pid: null };
