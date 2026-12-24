@@ -2,21 +2,21 @@ import { useEffect, useRef, type RefObject } from "react";
 import { Platform, type View } from "react-native";
 import type { TasksLanguage } from "../tasks/i18n";
 
-/** 两次空格敲击的最大间隔（毫秒）：快速连按两下触发，长按重复或慢速单击均不误触。 */
-export const DOUBLE_SPACE_MS = 350;
+/** 与 macOS Launcher 保持一致：单次按住时长、连续两次松开间隔的上限（毫秒）。 */
+export const DOUBLE_OPTION_MS = 350;
 
 export function newConversationShortcutHint(language: TasksLanguage): string {
-  return language === "zh" ? "双击空格" : "Double Space";
+  return language === "zh" ? "双击 Option" : "Double Option";
 }
 
 export function newConversationShortcutBadge(): string {
-  return "␣␣";
+  return "⌥⌥";
 }
 
 function isEditableOrControl(node: Element | null): boolean {
   if (!node) return false;
   const element = node as HTMLElement;
-  // 卡片本身有 data-bctaskcard，允许在选中卡片时双击空格呼出快速入口。
+  // 卡片本身有 data-bctaskcard，允许在选中卡片时双击 Option 呼出快速入口。
   if (element.hasAttribute?.("data-bctaskcard")) return false;
   if (
     element.tagName === "INPUT"
@@ -34,7 +34,7 @@ function isEditableOrControl(node: Element | null): boolean {
   return Boolean(element.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'));
 }
 
-/** 判断当前焦点状态是否允许通过双击空格呼出「新建对话」悬浮框。 */
+/** 判断当前焦点状态是否允许通过双击 Option 呼出「新建对话」悬浮框。 */
 export function canTriggerNewConversationShortcut(rootNode: unknown): boolean {
   if (Platform.OS !== "web" || typeof document === "undefined") return false;
   const root = rootNode as HTMLElement | null;
@@ -46,58 +46,81 @@ export function canTriggerNewConversationShortcut(rootNode: unknown): boolean {
 }
 
 /**
- * 看板内监听「双击空格」快捷键：
- * - 在 capture 阶段监听，确保快速连按两次空格时抢在卡片单次空格预览前呼出悬浮框；
- * - 输入框打字、长按空格重复、携带修饰键、或中间夹杂其他按键时自动重置，绝不误触。
+ * macOS 将左右 Option 映射为 AltLeft / AltRight。只在第二次松开时触发，
+ * 从而可在任一按住期间取消 Option + 字母、快捷键或鼠标组合，不拦截普通输入。
  */
 export function NewConversationShortcutHandler({ active, rootRef, onTrigger }: {
   active: boolean;
   rootRef: RefObject<View | null>;
   onTrigger(): void;
 }) {
-  const lastSpaceAt = useRef(0);
   const triggerRef = useRef(onTrigger);
   triggerRef.current = onTrigger;
 
   useEffect(() => {
-    lastSpaceAt.current = 0;
     if (!active || Platform.OS !== "web") return;
     const target: EventTarget | undefined = typeof window !== "undefined" && typeof window.addEventListener === "function"
       ? window
       : (typeof document !== "undefined" ? document : undefined);
     if (!target) return;
 
-    const onKeyDown = (rawEvent: Event) => {
-      const event = rawEvent as KeyboardEvent;
-      if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
-        lastSpaceAt.current = 0;
-        return;
+    let pressed: { code: string; at: number } | undefined;
+    let lastRelease: number | undefined;
+    let delayed: ReturnType<typeof setTimeout> | undefined;
+    const reset = () => {
+      if (delayed !== undefined) clearTimeout(delayed);
+      delayed = undefined;
+      pressed = undefined;
+      lastRelease = undefined;
+    };
+    const onKey = (raw: Event) => {
+      const event = raw as KeyboardEvent;
+      const option = event.code === "AltLeft" || event.code === "AltRight" || event.key === "Alt";
+      if (!option || event.isComposing || event.repeat || event.defaultPrevented
+        || event.ctrlKey || event.shiftKey || event.metaKey || !canTriggerNewConversationShortcut(rootRef.current)) {
+        return reset();
       }
-      const isSpace = event.code === "Space" || event.key === " ";
-      if (!isSpace) {
-        lastSpaceAt.current = 0;
-        return;
-      }
-      if (event.repeat || !canTriggerNewConversationShortcut(rootRef.current)) {
-        lastSpaceAt.current = 0;
-        return;
-      }
+
       const now = Date.now();
-      if (lastSpaceAt.current > 0 && now - lastSpaceAt.current <= DOUBLE_SPACE_MS) {
-        lastSpaceAt.current = 0;
-        event.preventDefault();
-        event.stopPropagation();
-        event.stopImmediatePropagation?.();
-        triggerRef.current();
+      if (event.type === "keydown") {
+        if (pressed) return reset(); // 左右键重叠或重复按下不算一次敲击。
+        pressed = { code: event.code, at: now };
         return;
       }
-      lastSpaceAt.current = now;
+      if (!pressed || pressed.code !== event.code || event.altKey || now - pressed.at > DOUBLE_OPTION_MS) {
+        return reset();
+      }
+      pressed = undefined;
+      if (lastRelease !== undefined && now - lastRelease <= DOUBLE_OPTION_MS) {
+        reset();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        // 浏览器里打开的看板也可能收到系统手势。给原生面板一个接管焦点的机会；
+        // 页面失焦、用户继续打字或组件卸载时取消，避免同时打开两份输入框。
+        const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+        if (/Macintosh/.test(ua) && !/Electron\//.test(ua) && typeof document.hasFocus === "function") {
+          delayed = setTimeout(() => {
+            delayed = undefined;
+            if (document.hasFocus() && canTriggerNewConversationShortcut(rootRef.current)) triggerRef.current();
+          }, 120);
+        } else {
+          triggerRef.current();
+        }
+      } else {
+        lastRelease = now;
+      }
     };
 
-    target.addEventListener("keydown", onKeyDown, true);
+    // 失焦时可能根本收不到 keyup。重新激活看板必须从第一次按下算起。
+    const interrupts = ["blur", "pointerdown", "wheel", "compositionstart", "visibilitychange"];
+    target.addEventListener("keydown", onKey, true);
+    target.addEventListener("keyup", onKey, true);
+    for (const type of interrupts) target.addEventListener(type, reset, true);
     return () => {
-      lastSpaceAt.current = 0;
-      target.removeEventListener("keydown", onKeyDown, true);
+      reset();
+      target.removeEventListener("keydown", onKey, true);
+      target.removeEventListener("keyup", onKey, true);
+      for (const type of interrupts) target.removeEventListener(type, reset, true);
     };
   }, [active, rootRef]);
 

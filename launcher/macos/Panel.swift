@@ -1,0 +1,204 @@
+import AppKit
+
+/// 使用非激活面板：临时接收键盘焦点，但不把原应用的主窗口或整个 Paseo 拉到前台。
+/// orderOut 交还焦点，不主动 activate 上一个应用，以免用户点击其他窗口时抢回焦点。
+@MainActor private final class ComposerPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    // 菜单栏工具没有普通应用的「编辑」主菜单。只在面板内把标准编辑命令交给
+    // 当前第一响应者（通常是 WKWebView）；不读取字符或剪贴板内容。
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
+        if isKeyWindow && (flags == .command || flags == [.command, .shift]) {
+            let action: Selector?
+            switch event.keyCode {
+            case 0 where flags == .command: action = #selector(NSText.selectAll(_:))
+            case 6: action = flags.contains(.shift) ? Selector(("redo:")) : Selector(("undo:"))
+            case 7 where flags == .command: action = #selector(NSText.cut(_:))
+            case 8 where flags == .command: action = #selector(NSText.copy(_:))
+            case 9 where flags == .command: action = #selector(NSText.paste(_:))
+            default: action = nil
+            }
+            if let action, firstResponder?.tryToPerform(action, with: self) == true { return true }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    // 补全列表、输入法等优先处理 Esc；仅在取消事件向上传递到面板时兜底。
+    override func cancelOperation(_ sender: Any?) {
+        orderOut(sender)
+    }
+}
+
+@MainActor final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let panel: ComposerPanel
+    private let content: NSView
+    private let onShow: () -> Void
+    private let onHide: () -> Void
+    private var menuItem: NSStatusItem?
+    private var localMonitor: Any?
+    private var globalMonitor: Any?
+    private var gesture = OptionGesture()
+    private var shown = false
+    private var shortcutEnabled = true
+
+    init(content: NSView, onShow: @escaping () -> Void, onHide: @escaping () -> Void) {
+        self.content = content
+        self.onShow = onShow
+        self.onHide = onHide
+        self.panel = ComposerPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 670, height: 320),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        super.init()
+        panel.title = "Better Paseo Plus · 快速对话"
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        content.wantsLayer = true
+        content.layer?.cornerRadius = 18
+        content.layer?.masksToBounds = true
+        panel.contentView = content
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let label = "Better Paseo Plus · 双击 Option"
+        item.button?.toolTip = label
+        if let icon = NSImage(systemSymbolName: "bubble.left.and.text.bubble.right", accessibilityDescription: label) {
+            icon.isTemplate = true
+            item.button?.image = icon
+        } else {
+            item.button?.title = "⌥"
+        }
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) -> NSMenuItem {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            entry.target = self
+            return entry
+        }
+        _ = add("新建 Paseo 对话", #selector(present))
+        add("双击 Option 唤起", #selector(toggleShortcut(_:))).state = .on
+        menu.addItem(.separator())
+        _ = add("快捷键无响应？打开「辅助功能」…", #selector(openAccessibility))
+        _ = add("退出 Plus Launcher", #selector(quit))
+        item.menu = menu
+        menuItem = item
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(resetGesture), name: NSWorkspace.didActivateApplicationNotification, object: nil
+        )
+        startMonitoring()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopMonitoring()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        if let menuItem { NSStatusBar.system.removeStatusItem(menuItem) }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        present()
+        return false
+    }
+
+    @objc func present() {
+        gesture.reset()
+        let cursor = NSEvent.mouseLocation
+        if let frame = (NSScreen.screens.first { $0.frame.contains(cursor) } ?? NSScreen.main)?.visibleFrame {
+            let width = min(670, frame.width)
+            let height = min(320, frame.height)
+            panel.setFrame(NSRect(
+                x: round(frame.midX - width / 2), y: round(frame.minY + (frame.height - height) * 0.64),
+                width: width, height: height
+            ), display: true)
+        }
+        shown = true
+        panel.orderFrontRegardless()
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(content)
+        onShow()
+    }
+
+    func dismiss() {
+        guard shown else { return }
+        shown = false
+        gesture.reset()
+        panel.orderOut(nil)
+        onHide()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        dismiss()
+    }
+
+    // 登录时不弹授权对话框。用户可手动打开辅助功能设置，或改用菜单栏入口。
+    @objc private func openAccessibility() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func resetGesture() { gesture.reset() }
+
+    @objc private func toggleShortcut(_ item: NSMenuItem) {
+        shortcutEnabled.toggle()
+        item.state = shortcutEnabled ? .on : .off
+        if shortcutEnabled { startMonitoring() } else { stopMonitoring() }
+    }
+
+    private func stopMonitoring() {
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        globalMonitor = nil
+        localMonitor = nil
+        gesture.reset()
+    }
+
+    private func startMonitoring() {
+        // 全局监视器不接收发给本应用的事件。开启面板后，本地监视器负责第二次双击收起。
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.handleModifier(event)
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.handleModifier(event)
+            return event
+        }
+    }
+
+    private func handleModifier(_ event: NSEvent) {
+        // Paseo 看板自带同样的手势，交给插件自己处理，否则一次敲击会打开两个窗口。
+        guard shortcutEnabled, shown || NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "sh.paseo.desktop" else {
+            gesture.reset()
+            return
+        }
+        let flags = event.modifierFlags
+        let side: OptionGesture.Side?
+        if NSEvent.pressedMouseButtons != 0 || !flags.intersection([.shift, .command, .control, .function]).isEmpty {
+            side = nil
+        } else {
+            switch event.keyCode {
+            case 58: side = .left
+            case 61: side = .right
+            default: side = nil
+            }
+        }
+        // macOS 将修饰键计为 flagsChanged，不计入 keyDown。这里只比较累计次数，
+        // 用于排除 Option + 字母、Option + 点击等组合；不监听或保存其他应用的键盘内容。
+        let activity: UInt32 = [CGEventType.keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+            .reduce(0) { $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1) }
+        if gesture.update(side: side, down: flags.contains(.option), at: event.timestamp, activity: activity) {
+            if shown { dismiss() } else { present() }
+        }
+    }
+}

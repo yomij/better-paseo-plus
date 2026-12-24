@@ -6,7 +6,7 @@ import { SidebarFilePanel } from "../../client/details/file-preview";
 import { parseImageDataUrl, readImageFiles } from "../../client/plus/composer-images";
 import { NewConversationPicker } from "../../client/plus/new-conversation-picker";
 import { loadReadyProviders, sendFollowUpMessage } from "../../client/plus/new-conversation-logic";
-import { DOUBLE_SPACE_MS, NewConversationShortcutHandler } from "../../client/plus/new-conversation-shortcut";
+import { DOUBLE_OPTION_MS, NewConversationShortcutHandler, newConversationShortcutBadge, newConversationShortcutHint } from "../../client/plus/new-conversation-shortcut";
 import type { BoardController } from "../../client/tasks/board/use-board";
 import { chatTarget, DetailChat } from "../../client/tasks/cards/detail-chat";
 import { taskTokens } from "../../client/tasks/cards/tokens";
@@ -297,67 +297,108 @@ it("图片解析与读取正确剥离 data URI 前缀并限制单图体积", asy
   expect(ok.error).toContain("10 MB");
 });
 
-it("看板内双击空格触发悬浮框，间隔过长、长按或输入框内打字不误触", async () => {
+async function mountShortcut() {
   vi.useFakeTimers();
-  vi.setSystemTime(new Date("2026-12-24T10:00:00Z"));
-  const listeners = new Set<(event: KeyboardEvent) => void>();
-  const rootNode = { contains: () => true, querySelector: () => null };
-  const doc = {
-    body: { tagName: "BODY" },
-    activeElement: { tagName: "BODY" } as Record<string, unknown>,
-    addEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.add(fn),
-    removeEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.delete(fn),
-  };
-  vi.stubGlobal("window", {
-    addEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.add(fn),
-    removeEventListener: (_type: string, fn: (event: KeyboardEvent) => void) => listeners.delete(fn),
-  });
+  const target = new EventTarget();
+  const doc = { body: { tagName: "BODY" }, activeElement: { tagName: "BODY" } };
+  vi.stubGlobal("window", target);
   vi.stubGlobal("document", doc);
   const onTrigger = vi.fn();
-  const rootRef = { current: rootNode as never };
+  const rootRef = { current: { contains: () => true, querySelector: () => null } as never };
   await act(async () => {
     renderer = TestRenderer.create(<NewConversationShortcutHandler active rootRef={rootRef} onTrigger={onTrigger} />);
   });
 
-  const fire = (overrides: Record<string, unknown> = {}) => {
-    const event = {
-      key: " ", code: "Space", shiftKey: false, metaKey: false, ctrlKey: false, altKey: false,
-      isComposing: false, defaultPrevented: false, repeat: false,
-      preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn(),
-      ...overrides,
-    } as unknown as KeyboardEvent;
-    for (const fn of listeners) fn(event);
+  const fire = (type: string, code = "AltLeft", props: Partial<KeyboardEvent> = {}) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), {
+      key: code.startsWith("Alt") ? "Alt" : code, code, altKey: type === "keydown", ...props,
+    });
+    target.dispatchEvent(event);
     return event;
   };
+  const tap = (code = "AltLeft", duration = 30) => {
+    fire("keydown", code);
+    vi.advanceTimersByTime(duration);
+    return fire("keyup", code);
+  };
+  return { onTrigger, doc, fire, tap };
+}
 
-  // 单次空格不触发
-  fire();
-  expect(onTrigger).toHaveBeenCalledTimes(0);
+it("看板内双击 Option 在第二次释放时触发，兼容左右键，不再拦截双空格", async () => {
+  const { onTrigger, fire, tap } = await mountShortcut();
+  expect(newConversationShortcutHint("zh")).toBe("双击 Option");
+  expect(newConversationShortcutHint("en")).toBe("Double Option");
+  expect(newConversationShortcutBadge()).toBe("⌥⌥");
+  expect(tap("Space").defaultPrevented).toBe(false);
+  expect(tap("Space").defaultPrevented).toBe(false);
+  tap();
+  vi.advanceTimersByTime(DOUBLE_OPTION_MS + 1);
+  tap();
+  fire("keydown", "AltRight");
+  expect(onTrigger).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(DOUBLE_OPTION_MS);
+  expect(fire("keyup", "AltRight").defaultPrevented).toBe(true);
+  expect(onTrigger).toHaveBeenCalledOnce();
+  tap("AltRight");
+  tap("AltRight");
+  expect(onTrigger).toHaveBeenCalledTimes(2);
+  await act(async () => renderer.unmount());
+  tap();
+  tap();
+  expect(onTrigger).toHaveBeenCalledTimes(2);
+});
 
-  // 超过双击阈值再按空格也不触发
-  vi.advanceTimersByTime(DOUBLE_SPACE_MS + 50);
-  fire();
-  expect(onTrigger).toHaveBeenCalledTimes(0);
+it("Mac 网页看板在悬浮窗接管焦点后取消触发，否则正常打开", async () => {
+  const { onTrigger, doc, fire, tap } = await mountShortcut();
+  vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Macintosh) Safari" });
+  let focused = false;
+  Object.assign(doc, { hasFocus: () => focused });
+  tap();
+  tap();
+  vi.advanceTimersByTime(150);
+  focused = true;
+  tap();
+  tap();
+  fire("blur");
+  vi.advanceTimersByTime(150);
+  expect(onTrigger).not.toHaveBeenCalled();
+  tap();
+  tap();
+  vi.advanceTimersByTime(150);
+  expect(onTrigger).toHaveBeenCalledOnce();
+});
 
-  // 在阈值内连按第二次空格，立刻触发并阻止冒泡
-  vi.advanceTimersByTime(120);
-  const second = fire();
-  expect(onTrigger).toHaveBeenCalledTimes(1);
-  expect(second.preventDefault).toHaveBeenCalledOnce();
-  expect(second.stopImmediatePropagation).toHaveBeenCalledOnce();
-
-  // 长按重复（repeat: true）不触发
-  fire();
-  vi.advanceTimersByTime(80);
-  fire({ repeat: true });
-  expect(onTrigger).toHaveBeenCalledTimes(1);
-
-  // 光标在输入框里双击空格不误触
-  doc.activeElement = { tagName: "TEXTAREA", isContentEditable: false };
-  fire();
-  vi.advanceTimersByTime(80);
-  fire();
-  expect(onTrigger).toHaveBeenCalledTimes(1);
+it("组合、长按、重叠按键、鼠标、输入法或失焦均取消待触发的 Option", async () => {
+  const { onTrigger, doc, fire, tap } = await mountShortcut();
+  for (const interrupt of ["pointerdown", "wheel", "blur", "compositionstart", "visibilitychange"]) {
+    tap();
+    fire(interrupt);
+  }
+  for (const cancel of [
+    () => fire("keydown", "KeyA"),
+    () => fire("keydown", "AltRight"),
+    () => fire("keydown", "AltLeft", { repeat: true }),
+    () => fire("pointerdown"),
+    () => vi.advanceTimersByTime(DOUBLE_OPTION_MS + 1),
+  ]) {
+    tap();
+    fire("keydown");
+    cancel();
+    fire("keyup");
+  }
+  for (const props of [{ shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { isComposing: true }]) {
+    tap();
+    fire("keydown", "AltLeft", props);
+    fire("keyup");
+  }
+  doc.activeElement = { tagName: "TEXTAREA" };
+  tap();
+  tap();
+  doc.activeElement = doc.body;
+  tap();
+  expect(onTrigger).not.toHaveBeenCalled();
+  tap();
+  expect(onTrigger).toHaveBeenCalledOnce();
 });
 
 it("加载可用 Agent 时等待懒加载并兜底 listAvailable，跳过已停用服务", async () => {

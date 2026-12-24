@@ -49,3 +49,25 @@ npm run upstream:sync
 `npm run rollback` 不需要重新构建，只恢复上一次切换前的完整目录并重载，Git 和用户设置不变。回滚也保留当时的目录，再运行一次会切回。脚本校验当前目录与备份的指纹，拒绝恢复损坏的备份或丢弃手改。
 
 记录在 `~/.paseo/plus-backups/current.json`，每次切换的旧目录在 `switch-*/before`，对应指纹在 `record.json`。重载失败会自动换回旧目录并尝试重载。若关机等打断两次改名，先停止后续操作，核对最近的记录与 before；保留现场，先将现有异常目录另行备份，再把校验通过的 before 复制到原路径，执行 `paseo plugin reload better-paseo-plus`。不要覆盖未知改动。确认 current.json 与恢复版本相符后再继续。
+
+## macOS 快速对话（双击 Option）
+
+在其他应用里快速按下、松开两次 ⌥，在鼠标所在屏幕弹出输入框。左、右 Option 均可；每次按住以及两次松开间隔均不超过 350 毫秒。组合键或长按不算，双击空格照常输入。Paseo 桌面端在前台时，由 Plus 看板自己处理；其他 Paseo 页面可从菜单栏点「新建 Paseo 对话」。在网页看板上，页面失焦会取消待触发的入口。
+
+- 标题栏选工作区和新对话，也可在该工作区内选择最近的对话。回车发送、Shift + 回车换行；支持粘贴或拖入图片、@ 文件及 / 命令。已有对话沿用原设置，进行中的任务使用补充指令（steer），不主动中断。
+- Esc 先收起候选项，再隐藏窗口；切走或再次双击 Option 也能隐藏。草稿只在内存中暂存，发送成功清空，退出前请处理未发内容。目标失效时先手动重选，以免误发。
+- 菜单栏可暂停快捷键或退出。若跨应用无响应，可从菜单打开「系统设置 → 隐私与安全性 → 辅助功能」，自行决定是否允许 Better Paseo Launcher，重新启动它后再试。若已把听写等设为同一手势，需自行在系统设置中调整。不开启权限仍可点菜单使用。
+- Launcher 仅订阅修饰键变化，以系统事件计数排除组合输入；不读取其他应用的打字内容。只加载包内页面，不开网络端口，经本机 Paseo 桌面版的 Unix socket 工作。工作区、最近对话和补全只在本机读取，发送才会交给所选的 Paseo 服务商。
+
+### 构建和卸载
+
+macOS 13+，Xcode Command Line Tools、Node 26、已安装至 /Applications 的 Paseo 桌面版。先按上文安装项目依赖；测试另需 Google Chrome（离线模拟面板操作，不发送真实消息）。
+
+```sh
+npm run test:launcher   # 包含 launcher:build、Swift 手势和 JS 测试
+"dist/Better Paseo Launcher.app/Contents/MacOS/Launcher" --smoke  # 本机只读：检查弹窗、焦点、工作区和模型
+npm run launcher:install
+open "$HOME/Applications/Better Paseo Launcher.app"
+```
+
+只需构建可用 `npm run launcher:build`。安装不会修改登录项或系统权限。本地签名的独立 App 记录本机编译时 Node 的路径，不随插件升级；换电脑、移除该 Node 版本或更新 Launcher 时，应先退出并移走旧 App，再重新构建安装。卸载只需从菜单栏退出后将该 App 移到废纸篓，按需在系统设置中撤销权限；看板内的快捷键由插件版本决定。

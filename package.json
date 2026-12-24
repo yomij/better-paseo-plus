@@ -23,7 +23,10 @@
     "verify:plus": "npm run check:privacy && npm run typecheck && npm run test:plus && npm run test:community && npm run build:client",
     "release": "python3 -B scripts/plus/delivery.py release",
     "deploy": "python3 -B scripts/plus/delivery.py deploy",
-    "rollback": "python3 -B scripts/plus/delivery.py rollback"
+    "rollback": "python3 -B scripts/plus/delivery.py rollback",
+    "launcher:build": "node scripts/plus/build-launcher.mjs",
+    "launcher:install": "node scripts/plus/build-launcher.mjs install",
+    "test:launcher": "npm run launcher:build && node scripts/plus/build-launcher.mjs test"
   },
   "dependencies": {
     "@shikijs/core": "^4.0.2",
