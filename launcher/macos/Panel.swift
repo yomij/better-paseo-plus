@@ -46,6 +46,8 @@ import AppKit
     private var gesture = OptionGesture()
     private var shown = false
     private var shortcutEnabled = true
+    private var pendingReopen: DispatchWorkItem?
+    private var suppressReopenUntil: Date = .distantPast
 
     init(content: NSView, smoke: Bool, onShow: @escaping () -> Void, onHide: @escaping () -> Void) {
         self.content = content
@@ -140,6 +142,9 @@ import AppKit
         item.menu = menu
         menuItem = item
 
+        TaskNotifier.shared.onOpenFromNotification = { [weak self] in
+            self?.cancelPendingReopenAndDismiss()
+        }
         TaskNotifier.shared.configure(smoke: smoke)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(resetGesture), name: NSWorkspace.didActivateApplicationNotification, object: nil
@@ -160,8 +165,25 @@ import AppKit
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        present()
+        // 点击系统通知横幅时，macOS 会先/同时触发 reopen 事件再回调 didReceive。
+        // 延迟 160ms 执行并在收到通知点击回调时取消，避免点击通知后误弹出快捷输入框。
+        if Date() < suppressReopenUntil { return false }
+        pendingReopen?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, Date() >= self.suppressReopenUntil else { return }
+            self.pendingReopen = nil
+            self.present()
+        }
+        pendingReopen = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
         return false
+    }
+
+    func cancelPendingReopenAndDismiss() {
+        suppressReopenUntil = Date().addingTimeInterval(1.5)
+        pendingReopen?.cancel()
+        pendingReopen = nil
+        dismiss()
     }
 
     @objc func present() {

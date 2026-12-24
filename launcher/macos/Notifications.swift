@@ -46,6 +46,7 @@ import UserNotifications
     static let shared = TaskNotifier()
     private static let enabledKey = "taskNotificationsEnabled"
 
+    var onOpenFromNotification: (() -> Void)?
     private let item = NSMenuItem()
     private var smoke = false
     private var authStatus: UNAuthorizationStatus = .notDetermined
@@ -269,6 +270,7 @@ import UserNotifications
         let serverId = info["serverId"] as? String
         let agentId = info["agentId"] as? String
         DispatchQueue.main.async {
+            self.onOpenFromNotification?()
             PaseoAppLauncher.open(serverId: serverId, agentId: agentId)
             completionHandler()
         }
