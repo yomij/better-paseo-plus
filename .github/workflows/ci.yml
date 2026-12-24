@@ -82,7 +82,12 @@ jobs:
 
       # vitest.config.ts allows 30 s per case. The suite is several minutes on
       # a GitHub runner.
-      - name: Test
+      - name: Plus and compatible community tests
+        run: npm run test:plus && npm run test:community
+
+      # Community-only expectations (e.g. composer=false) are diagnostic for a customized fork.
+      - name: Full upstream comparison
+        if: github.event_name == 'workflow_dispatch'
         run: npm test
         timeout-minutes: 15
 

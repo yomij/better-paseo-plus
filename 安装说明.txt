@@ -1,4 +1,4 @@
-Better Paseo Plus · 2026-12-24 同步版（基于 Better Paseo 1.10.1）
+Better Paseo Plus · 本地安装版（社区基准见 server/plus-base.json，Plus 标签见 server/plus-release.json）
 
 安装前
 请在运行 Paseo 服务的电脑上操作，Paseo 版本需为 0.22.3 或更高。手机或平板连接这台电脑即可。已附运行依赖，不需要 npm install，也不用自己编译。
@@ -21,6 +21,6 @@ Better Paseo Plus · 2026-12-24 同步版（基于 Better Paseo 1.10.1）
 
    paseo plugin reload better-paseo-plus
 
-不要使用设置页中面向开发仓库的升级或回滚命令。随附的 README 为上游原版文档，里面的市场安装命令不是 Plus 版。要切回原版，在「设置 → 插件」里停用 Plus，再启用原版即可。
+仅持有 ZIP 时请勿使用设置页中的升级或回滚命令，这两个命令需要配套的 Plus 开发仓库。随附的 README 为上游原版文档，里面的市场安装命令不是 Plus 版。要切回原版，在「设置 → 插件」里停用 Plus，再启用原版即可。
 
 本包只提供插件代码、依赖和说明，不包含分享者的对话、账号或个人设置。上游许可见 LICENSE，三方许可见依赖目录和 licenses 文件夹。

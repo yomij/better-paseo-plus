@@ -21,6 +21,7 @@ typecheck:
 test:
   - "**/*.{ts,tsx,mjs}"
   - "test/**"
+  - "tests/**"
   - "vitest.config.ts"
   - "vitest.markdown.config.ts"
 

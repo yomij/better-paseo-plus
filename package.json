@@ -15,7 +15,15 @@
     "check:privacy": "node scripts/check-privacy.mjs --tree",
     "hooks:install": "node scripts/install-git-hooks.mjs",
     "build:client": "node scripts/build-client.mjs",
-    "test:local": "node scripts/test.mjs"
+    "test:local": "node scripts/test.mjs",
+    "upstream:check": "node scripts/plus/upstream.mjs check",
+    "upstream:sync": "node scripts/plus/upstream.mjs sync",
+    "test:community": "node scripts/plus/community.mjs",
+    "test:plus": "node --test tests/plus/*.test.mjs && python3 -B -m unittest discover -s tests/plus && vitest run --config tests/plus/vitest.config.ts",
+    "verify:plus": "npm run check:privacy && npm run typecheck && npm run test:plus && npm run test:community && npm run build:client",
+    "release": "python3 -B scripts/plus/delivery.py release",
+    "deploy": "python3 -B scripts/plus/delivery.py deploy",
+    "rollback": "python3 -B scripts/plus/delivery.py rollback"
   },
   "dependencies": {
     "@shikijs/core": "^4.0.2",
