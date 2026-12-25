@@ -1,7 +1,8 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { lastTurnsRpc } from "../../../shared/turn-usage-rpc";
 import { tasksLabelsRpc, tasksParentOriginsRpc, tasksProjectIconsRpc, tasksReadsRpc, tasksSessionTokensRpc, tasksSubagentArchivesRpc, tasksSubagentMarksRpc, tasksSubagentTimelineRpc, tasksSubagentsRpc, tasksSyncRpc, tasksUnreadClearRpc, tasksUnreadsRpc } from "../../../shared/tasks-rpc";
-import { setLabelDefinitionsLoader, setLastTurnLoader, setParentOriginsLoader, setProjectIconsLoader, setReadMarksLoader, setSubagentArchiveMarksLoader, setSubagentLoader, setTasksSyncLoader, setSubagentMarksLoader, setUnreadClearer, setUnreadMarksLoader } from "../data";
+import { setLabelDefinitionsLoader, setLastTurnLoader, setParentOriginsLoader, setProjectIconsLoader, setReadMarksLoader, setSubagentArchiveMarksLoader, setSubagentLoader, setTasksSyncLoader, setSubagentMarksLoader, setUnreadClearer, setUnreadMarksLoader, syncTasksDeletedAgents } from "../data";
+import { registerDeletedAgentsListener } from "../../plus/delete-chat-sync";
 
 import { sessionTokensWatcher, setSessionTokensLoader, setSessionTokensWatcher } from "../data/session-tokens";
 import { setSubagentTimelineLoader } from "../data/subagent-timeline";
@@ -30,6 +31,10 @@ export function startTasksData(client: PluginClientContext): () => void {
   const stopErrorDismissals = startErrorDismissals(client);
   // Host colours and icons set on one device show on the others (`host-appearance-sync.ts`).
   const stopHostAppearanceSync = startHostAppearanceSync(client);
+  // Plus 删除对话成功后，不论从看板还是普通对话页触发，立即同步移除本机看板缓存。
+  const stopDeletedSync = registerDeletedAgentsListener(({ deletedIds, detachedIds }) => {
+    syncTasksDeletedAgents(client.paseo, deletedIds, detachedIds);
+  });
   // Cards time the last turn from the server's record of it.
   setLastTurnLoader((agentIds) => client.rpc(lastTurnsRpc, { agentIds }).then((result) => result.turns));
   setTasksSyncLoader((input) => client.rpc(tasksSyncRpc, input));
@@ -67,6 +72,7 @@ export function startTasksData(client: PluginClientContext): () => void {
   return () => {
     stopErrorDismissals();
     stopHostAppearanceSync();
+    stopDeletedSync();
     setLastTurnLoader(null);
     setTasksSyncLoader(null);
     setSubagentLoader(null);

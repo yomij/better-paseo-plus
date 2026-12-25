@@ -40,8 +40,9 @@ import { HIGHLIGHT_WORKER } from "./server/highlight-worker-source";
 import { MARK_BITMAPS } from "./server/mark-bitmaps";
 import { writePerfDump } from "./server/perf-dump";
 import { workspaceApi } from "./server/tasks/provider-subagents";
-import { registerTasksServer } from "./server/tasks/register";
+import { clearDeletedTasksMarks, registerTasksServer } from "./server/tasks/register";
 import { registerComposerAutocompleteServer } from "./server/plus/composer-autocomplete";
+import { registerDeleteChatServer } from "./server/plus/delete-chat";
 import { registerWorkspaceLabelsServer } from "./server/plus/workspace-labels";
 import { registerTimelineTranslation } from "./server/translation/service";
 import { registerTurnUsageServer } from "./server/turn-usage";
@@ -302,6 +303,10 @@ export default function contribute(hostContext: PluginServerContext) {
   registerComposerAutocompleteServer(server);
   // Plus 工作区标签的贴标、改名改色与删除 RPC（同步 Paseo 原生标签）。
   registerWorkspaceLabelsServer(server);
+  // Plus 永久删除非运行中对话 RPC（支持子任务解绑或整树删除，并清理服务端标记）。
+  registerDeleteChatServer(server, {
+    onDeleted: (agentIds) => clearDeletedTasksMarks(server, agentIds),
+  });
   // Timeline translation RPCs and settings.
   registerTimelineTranslation(server);
   // Each turn's token usage, kept on disk for the turn details.

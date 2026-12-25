@@ -29,9 +29,12 @@ import {
   type EnhancerPreferences,
   type TimelineLevel,
 } from "./preferences";
+import type { PluginTheme } from "@getpaseo/plugin";
 import { TimelineLevelMenu } from "./timeline-level-menu";
 import { SETTINGS_SCREEN_ID, setSettingsTab } from "./settings-tab";
 import { resolveLanguage, type SettingsLanguage } from "./i18n/settings-strings";
+import { triggerDeleteChatFromPage } from "./plus/delete-chat-entry";
+import { setPlusChatToast } from "./plus/delete-chat-sync";
 
 export const TIMELINE_LEVELS: readonly TimelineLevel[] = ["simple", "standard", "detailed"];
 
@@ -87,6 +90,7 @@ function useLevelToast() {
   const toast = ui.useToast();
   useEffect(() => {
     levelToast = toast;
+    setPlusChatToast(toast);
   }, [toast]);
 }
 
@@ -105,14 +109,29 @@ export const TIMELINE_LEVEL_ICONS: Readonly<Record<TimelineLevel, string>> = {
 };
 
 /** The pill as the preferences have it now; a complete button, so `update` replaces the menu too. */
-export function timelineLevelButton(preferences: EnhancerPreferences, openSettings: () => void): PluginButton {
+export function timelineLevelButton(
+  preferences: EnhancerPreferences,
+  openSettings: () => void,
+  onDeleteChat?: (agentId: string, theme: PluginTheme) => void,
+): PluginButton {
   const text = timelineLevelStrings(preferences);
   return {
     title: text.title,
     label: text.levels[preferences.timelineLevel],
     icon: "ListCollapse",
     visible: true,
-    behavior: { kind: "popover", Content: (props) => createElement(TimelineLevelMenu, { ...props, select: switchLevel, openSettings }) },
+    behavior: {
+      kind: "popover",
+      Content: (props) =>
+        createElement(TimelineLevelMenu, {
+          ...props,
+          select: switchLevel,
+          openSettings,
+          ...(props.context === "agent" && onDeleteChat
+            ? { onDeleteChat: () => onDeleteChat(props.agentId, props.theme as PluginTheme) }
+            : null),
+        }),
+    },
   };
 }
 
@@ -127,8 +146,13 @@ export interface TimelineLevelControl {
   remove(): void;
 }
 
-export function createTimelineLevelControl(client: Pick<PluginClientContext, "addComposerPill" | "openSettings">): TimelineLevelControl {
+export function createTimelineLevelControl(
+  client: Pick<PluginClientContext, "addComposerPill" | "openSettings"> & { rpc?: PluginClientContext["rpc"] },
+): TimelineLevelControl {
   const openSettings = () => { setSettingsTab("display"); client.openSettings(SETTINGS_SCREEN_ID); };
+  const onDeleteChat = typeof client.rpc === "function"
+    ? (agentId: string, theme: PluginTheme) => { void triggerDeleteChatFromPage({ rpc: client.rpc! }, { agentId, theme }); }
+    : undefined;
   const pills = new Map<string, PluginButtonRegistration>();
   let removed = false;
   let key = buttonKey(getEnhancerPreferences());
@@ -138,14 +162,14 @@ export function createTimelineLevelControl(client: Pick<PluginClientContext, "ad
     const next = buttonKey(preferences);
     if (next === key) return;
     key = next;
-    const button = timelineLevelButton(preferences, openSettings);
+    const button = timelineLevelButton(preferences, openSettings, onDeleteChat);
     pills.forEach((pill) => pill.update(button));
   });
 
   return {
     request(agentId, workspaceId) {
       if (removed || pills.has(agentId)) return;
-      pills.set(agentId, client.addComposerPill({ id: PILL_ID, workspaceId, agentId, button: timelineLevelButton(getEnhancerPreferences(), openSettings) }));
+      pills.set(agentId, client.addComposerPill({ id: PILL_ID, workspaceId, agentId, button: timelineLevelButton(getEnhancerPreferences(), openSettings, onDeleteChat) }));
     },
     remove() {
       removed = true;
@@ -240,6 +264,7 @@ const currentLevel = () => getEnhancerPreferences().timelineLevel;
 /** Installs the pills and `/bp-timeline`. Returns the cleanup. */
 export function installTimelineLevelControl(
   client: Pick<PluginClientContext, "addComposerPill" | "addSlashCommand" | "openSettings"> & {
+    rpc?: PluginClientContext["rpc"];
     paseo?: Pick<PaseoApi, "agents">;
     addComposerPillItem?(item: PillItem): () => void;
   },
@@ -249,7 +274,18 @@ export function installTimelineLevelControl(
   if (client.addComposerPillItem && ComposerPill) {
     const addItem = client.addComposerPillItem.bind(client);
     const openSettings = () => { setSettingsTab("display"); client.openSettings(SETTINGS_SCREEN_ID); };
-    const Menu = (props: PluginPopoverProps) => createElement(TimelineLevelMenu, { ...props, select: switchLevel, openSettings });
+    const onDeleteChat = typeof client.rpc === "function"
+      ? (agentId: string, theme: PluginTheme) => { void triggerDeleteChatFromPage({ rpc: client.rpc! }, { agentId, theme }); }
+      : undefined;
+    const Menu = (props: PluginPopoverProps & { agentId?: string }) =>
+      createElement(TimelineLevelMenu, {
+        ...props,
+        select: switchLevel,
+        openSettings,
+        ...(props.agentId && onDeleteChat
+          ? { onDeleteChat: () => onDeleteChat(props.agentId!, props.theme as PluginTheme) }
+          : null),
+      });
     // The compact sheet uses the registered title, even when the pill label changes.
     const removeItem = followPreference((prefs) => resolveLanguage(prefs.language), () => {
       const text = timelineLevelStrings(getEnhancerPreferences());

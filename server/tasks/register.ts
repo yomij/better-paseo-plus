@@ -224,6 +224,13 @@ export interface HostDaemonAccess {
 }
 
 const hostDaemon: HostDaemonAccess = { available: hasHostDaemon, connect: connectHostDaemon };
+const deletedTasksCleaners = new WeakMap<PluginServerContext, (agentIds: readonly string[]) => Promise<void>>();
+
+/** 在 Plus 永久删除对话后清理任务看板在服务端保存的标记与子代理缓存。 */
+export async function clearDeletedTasksMarks(server: PluginServerContext, agentIds: readonly string[]): Promise<void> {
+  const cleaner = deletedTasksCleaners.get(server);
+  if (cleaner && agentIds.length > 0) await cleaner(agentIds);
+}
 
 async function renameAgent(host: HostDaemonAccess, agentId: string, title: string): Promise<{ ok: boolean; error: string | null }> {
   const daemon = await host.connect();
@@ -534,6 +541,12 @@ export function registerTasksServer(
       console.error("[better-paseo] clear continuation", error);
     })]);
   }
+  deletedTasksCleaners.set(server, async (agentIds) => {
+    for (const id of agentIds) {
+      subagents.dropParent(id);
+      await clearTurnMarks(id);
+    }
+  });
   onHookEvent(server, "agent.turn.before", async ({ agent }, context) => {
     whenTasksEnabled(context?.paseo, (api) => {
       void subagents.ensure(api);
@@ -891,6 +904,7 @@ export function registerTasksServer(
   });
   return () => {
     disposed = true;
+    deletedTasksCleaners.delete(server);
     enabledVersion += 1;
     tasksEnabled = false;
     void Promise.resolve(stopSettingsWatch()).catch(() => {});

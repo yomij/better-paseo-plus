@@ -10,11 +10,17 @@ import { MenuItemRow, MenuSeparator } from "./ui/menu/cascade-menu";
 import { MENU, menuChrome, type MenuItem } from "./ui/menu/menu-model";
 import { TaskText as Text, TasksTypography, HOST_FONT as F, taskControlHeight, useTasksFontScale } from "./tasks/typography";
 import { TIMELINE_LEVEL_ICONS, TIMELINE_LEVELS, timelineLevelStrings } from "./timeline-level-control";
+import { resolveLanguage } from "./i18n/settings-strings";
+import { deleteChatStrings } from "./plus/delete-chat-strings";
 
 /** A finger's row on phones. */
 const TOUCH_ROW = 44;
 
-type LevelMenuProps = Pick<PluginPopoverProps, "theme" | "layout" | "close"> & { select(level: TimelineLevel): void; openSettings(): void };
+type LevelMenuProps = Pick<PluginPopoverProps, "theme" | "layout" | "close"> & {
+  select(level: TimelineLevel): void;
+  openSettings(): void;
+  onDeleteChat?: () => void;
+};
 
 /**
  * The timeline level pill's menu. The host draws the popover; its rows are
@@ -50,6 +56,27 @@ function LevelMenu(props: LevelMenuProps) {
   const chatRow = <MenuItemRow item={chat} theme={theme}
     pressable={{ ...spaceKeys, "aria-checked": preferences.chatEnabled, accessibilityState: { checked: preferences.chatEnabled } }} />;
   const settings = <MenuItemRow item={{ key: "settings", label: text.settings, icon: "Settings", accessibilityRole: "button", minHeight, onSelect: openSettings }} theme={theme} />;
+  const deleteLabel = deleteChatStrings(resolveLanguage(preferences.language)).menuLabel;
+  const deleteRow = props.onDeleteChat ? (
+    <>
+      <MenuSeparator color={border} />
+      <MenuItemRow
+        item={{
+          key: "delete-chat",
+          label: deleteLabel,
+          icon: "Trash2",
+          danger: true,
+          accessibilityRole: "button",
+          minHeight,
+          onSelect: () => {
+            props.close();
+            props.onDeleteChat?.();
+          },
+        }}
+        theme={theme}
+      />
+    </>
+  ) : null;
   // Wide, the title heads the levels as a menu group's title; the compact sheet's header already shows it.
   const title = compact ? null : <MenuGroupTitle title={text.title} theme={theme} />;
   const levelRows = preferences.chatEnabled ? <>{title}{levels}<View testID="chat-switch-divider"><MenuSeparator color={border} /></View></> : null;
@@ -59,6 +86,7 @@ function LevelMenu(props: LevelMenuProps) {
       {levelRows}
       {chatRow}
       {settings}
+      {deleteRow}
     </View>
   );
 }

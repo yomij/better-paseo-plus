@@ -1496,6 +1496,7 @@ interface TaskStore {
   requestProjectIcon(projectId: string): void;
   workspaceLabels(workspaceId: string): string[];
   syncWorkspaceLabels(change: WorkspaceLabelStoreChange): void;
+  syncDeletedAgents(deletedIds: readonly string[], detachedIds?: readonly string[]): void;
 }
 
 export type WorkspaceLabelStoreChange =
@@ -6321,6 +6322,29 @@ function createStore(api: PaseoApi): TaskStore {
     refreshLabelCards();
   }
 
+  /** 删除对话 RPC 成功后立即移除已删会话并清除被解绑子任务的父链接，避免已归档或已关闭卡片残留。 */
+  function syncDeletedAgents(deletedIds: readonly string[], detachedIds: readonly string[] = []) {
+    if (deletedIds.length === 0 && detachedIds.length === 0) return;
+    batchUpdates(() => {
+      for (const childId of detachedIds) {
+        const existing = entries.get(childId);
+        if (!existing) continue;
+        if (existing.agent.labels && Object.hasOwn(existing.agent.labels, "paseo.parent-agent-id")) {
+          const nextLabels = { ...existing.agent.labels };
+          delete nextLabels["paseo.parent-agent-id"];
+          updateRecord({ ...existing.agent, labels: nextLabels }, existing.placement);
+        }
+      }
+      for (const id of deletedIds) {
+        clearGoneCheck(id);
+        dropHeldSnapshot(id);
+        removeStamps.set(id, ++recordClock);
+        for (const members of sourceMembers.values()) members.delete(id);
+        removeRecord(id);
+      }
+    });
+  }
+
   const store: TaskStore = {
     subscribe,
     setHistoryWindow,
@@ -6346,6 +6370,7 @@ function createStore(api: PaseoApi): TaskStore {
     requestProjectIcon,
     workspaceLabels,
     syncWorkspaceLabels,
+    syncDeletedAgents,
   };
   return store;
 }
@@ -6540,6 +6565,11 @@ export function workspaceLabelsOf(paseo: PaseoApi, workspaceId: string): string[
 /** 在 Plus 标签写入 RPC 成功后立即同步本地任务存储，无需等待下次打开看板或重连。 */
 export function syncTasksWorkspaceLabels(paseo: PaseoApi, change: WorkspaceLabelStoreChange): void {
   stores.get(baseApi(paseo))?.syncWorkspaceLabels(change);
+}
+
+/** 在 Plus 永久删除对话 RPC 成功后立即同步移除本地任务存储中的对应卡片（含已归档与已关闭会话）。 */
+export function syncTasksDeletedAgents(paseo: PaseoApi, deletedIds: readonly string[], detachedIds: readonly string[] = []): void {
+  stores.get(baseApi(paseo))?.syncDeletedAgents(deletedIds, detachedIds);
 }
 
 export function hasTasksHold(paseo: PaseoApi, reason: TasksHoldReason): boolean {

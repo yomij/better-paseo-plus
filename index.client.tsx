@@ -15,6 +15,7 @@ import { followPreference } from "./client/state/follow-preference";
 import { readPreferencesAtStartup, watchPreferenceChanges } from "./client/state/preference-sync-slot";
 import { perfSlashCommand } from "./client/debug/perf-command";
 import { installTimelineLevelControl } from "./client/timeline-level-control";
+import { installDeleteChatEntry } from "./client/plus/delete-chat-entry";
 import { chatFooterHost } from "./client/host-chat-footer";
 import { ChatFooterWork } from "./client/chat-footer-work";
 import { loadMark } from "./client/debug/load-marks";
@@ -320,6 +321,8 @@ export default function contribute(hostContext: PluginClientContext) {
 
   // General → Agent steps from the chat: a composer pill and `/bp-timeline`.
   const removeTimelineLevelControl = installTimelineLevelControl(client);
+  // Plus: Command Center item + `/bp-delete` for deleting non-running chats from any conversation page.
+  const removeDeleteChatEntry = installDeleteChatEntry(client);
   // Paseo 0.20.3+: the running work card under the chat when no row can hold it.
   const removeChatFooterWork = chatFooterHost(client)?.addChatFooterItem({ id: "running-work", Component: ChatFooterWork });
   // The Tasks board: a screen, its sidebar entry and a Command Center item;
@@ -350,6 +353,7 @@ export default function contribute(hostContext: PluginClientContext) {
     removeSettings();
     removeUpdateIndicator?.();
     removePerfCommand();
+    removeDeleteChatEntry();
     removeTimelineLevelControl();
     removeChatFooterWork?.();
     removeFonts();

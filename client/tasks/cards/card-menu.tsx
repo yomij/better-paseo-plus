@@ -1,10 +1,11 @@
 import { pluginRoot } from "../../components/focus-ring";
 import { SHEET_SURFACE_INSET, SHEET_SURFACE_PADDING } from "../../ui/tokens/sheet";
 import React, { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, Platform, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import { useRpc } from "@getpaseo/plugin/client";
-import { confirmDialog } from "../../components/confirm-dialog";
-import { tasksDeleteEmptyRpc } from "../../../shared/tasks-rpc";
+import { plusDeleteChatExecuteRpc, plusDeleteChatInspectRpc } from "../../../shared/plus/delete-chat-rpc";
+import { canDeleteTaskCard, cardPaseoSubtaskSummary } from "../../plus/delete-chat-card";
+import { runDeleteChatFlow, type DeleteChatRequestedScope } from "../../plus/delete-chat-flow";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { MENU, type MenuItem, type MenuSection } from "../../ui/menu/cascade-menu";
@@ -57,7 +58,8 @@ export interface CardMenuActions {
   unarchive?(): void;
   /** A task in review or done: Archive, as Paseo's own. */
   archive?(): void;
-  deleteEmpty?(): void;
+  /** 本机非运行中真实对话：永久删除当前对话，或连同 Paseo 子任务一起删除。 */
+  deleteChat?(scope: DeleteChatRequestedScope): void;
 }
 
 /**
@@ -71,7 +73,8 @@ export interface CardMenuActions {
 export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof cardStrings>, given: CardMenuActions): MenuSection[] {
   // Another host's task on the all-hosts board: renames, titles and marks
   // go through this plugin's server, which only knows its own host.
-  const actions = remoteCard(card) ? { ...given, rename: undefined, autoTitle: undefined, read: undefined, unread: undefined, stop: undefined, deleteEmpty: undefined } : given;
+  const actions = remoteCard(card) ? { ...given, rename: undefined, autoTitle: undefined, read: undefined, unread: undefined, stop: undefined, deleteChat: undefined } : given;
+  const deleteSubtasks = cardPaseoSubtaskSummary(card);
   const location = card.location;
   const copies: [key: string, label: string, toast: string, icon: string, shortcut: string, text: string | null][] = [
     // A provider subagent's id is its tool call's, not a session's.
@@ -152,8 +155,35 @@ export function cardMenuSections(card: TaskCard, strings: ReturnType<typeof card
         ...(actions.unread ? [{ key: "unread", label: strings.markUnread, shortcut: "N", leading: <UnreadIcon size={MENU.icon} color={actions.iconColor ?? "#737373"} />, onSelect: actions.unread }] : []),
         ...(actions.unarchive ? [{ key: "unarchive", label: strings.details.unarchive, icon: "ArchiveRestore", shortcut: "A", onSelect: actions.unarchive }] : []),
         ...(actions.archive ? [{ key: "archive", label: strings.details.archive, icon: "Archive", shortcut: "A", onSelect: actions.archive }] : []),
-        ...(card.awaitingFirstMessage && actions.deleteEmpty
-          ? [{ key: "delete-empty", label: strings.deleteEmpty, icon: "Trash2", danger: true, onSelect: actions.deleteEmpty }]
+        ...(canDeleteTaskCard(card) && actions.deleteChat
+          ? [
+              deleteSubtasks.count > 0
+                ? {
+                    key: "delete",
+                    label: strings.deleteChat,
+                    icon: "Trash2",
+                    danger: true,
+                    submenu: [
+                      {
+                        key: "delete",
+                        items: [
+                          { key: "delete-only", label: strings.deleteOnlyThis, icon: "Trash2", danger: true, onSelect: () => actions.deleteChat!("self") },
+                          {
+                            key: "delete-all",
+                            label: strings.deleteWithChildren,
+                            icon: "ListTree",
+                            hint: String(deleteSubtasks.count),
+                            danger: true,
+                            disabled: deleteSubtasks.hasRunning,
+                            detail: deleteSubtasks.hasRunning ? strings.deleteWithChildrenRunningHint : undefined,
+                            onSelect: () => actions.deleteChat!("tree"),
+                          },
+                        ],
+                      },
+                    ],
+                  }
+                : { key: "delete", label: strings.deleteChat, icon: "Trash2", danger: true, onSelect: () => actions.deleteChat!("ask") },
+            ]
           : []),
       ],
     },
@@ -208,28 +238,21 @@ export function CardContextMenu(props: {
 }) {
   const { point } = props;
   const copy = useMenuCopy();
-  const deleteEmptyRpc = useRpc(tasksDeleteEmptyRpc);
+  const inspectDelete = useRpc(plusDeleteChatInspectRpc);
+  const executeDelete = useRpc(plusDeleteChatExecuteRpc);
   const toast = useToast();
-  const deleteEmpty = () => {
-    const { card, strings } = props;
-    const title = strings.deleteEmpty;
-    const message = strings.deleteEmptyMessage(card.title);
-    const cancelLabel = strings.cancelTitle;
-    const failed = (error: unknown) => toast.error(strings.deleteEmptyFailed(error instanceof Error ? error.message : String(error)));
-    const remove = async () => {
-      const result = await deleteEmptyRpc({ agentId: card.id });
-      if (!result.deleted) toast.error(strings.deleteEmptyChanged);
-    };
-    if (Platform.OS === "web") {
-      void confirmDialog({ title, message, confirmLabel: title, cancelLabel, destructive: true })
-        .then((confirmed) => { if (confirmed) return remove(); })
-        .catch(failed);
-      return;
-    }
-    Alert.alert(title, message, [
-      { text: cancelLabel, style: "cancel" },
-      { text: title, style: "destructive", onPress: () => void remove().catch(failed) },
-    ]);
+  const deleteChat = (scope: DeleteChatRequestedScope) => {
+    const { card, strings, theme } = props;
+    const language = strings === cardStrings("en") ? "en" : "zh";
+    void runDeleteChatFlow({
+      agentId: card.id,
+      fallbackTitle: card.title,
+      preferredScope: scope,
+      language,
+      rpc: { inspect: inspectDelete, execute: executeDelete },
+      toast,
+      theme,
+    });
   };
   const [editing, setEditing] = useState(false);
   const [editingLabels, setEditingLabels] = useState(false);
@@ -237,7 +260,7 @@ export function CardContextMenu(props: {
   const sections = cardMenuSections(props.card, props.strings, {
     ...props.actions,
     copy,
-    deleteEmpty,
+    deleteChat,
     rename: () => setEditing(true),
     editLabels: canEditLabels ? () => setEditingLabels(true) : undefined,
     iconColor: props.actions.iconColor ?? props.theme.colors.foregroundMuted,
